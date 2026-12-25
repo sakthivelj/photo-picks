@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <title>Wedding photos</title>
 <style>
-  :root { --bg:#f5f6f3; --ink:#1d2a24; --soft:#5b6a62; --line:#d5dbd5; --pick:#0b6b4b; --paper:#fff; --bad:#a32020; }
+  :root { --bg:#f5f6f3; --ink:#1d2a24; --soft:#5b6a62; --line:#d5dbd5; --pick:#0b6b4b; --paper:#fff; --bad:#a32020; color-scheme:light; }
   * { box-sizing:border-box; }
   [hidden] { display:none !important; }
   body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui, sans-serif; }
@@ -17,7 +17,8 @@
   :focus-visible { outline:3px solid #e0a100; outline-offset:2px; }
   button.on, .main { background:var(--pick); border-color:var(--pick); color:#fff; font-weight:600; }
   h1 { font-size:1.4rem; margin:0; } h2 { font-size:1.15rem; margin:0; }
-  #login { max-width:340px; margin:14vh auto 0; padding:0 20px; display:grid; gap:14px; }
+  #login { width:min(380px, 100% - 32px); margin:max(24px, 11vh) auto 0; padding:28px 24px; display:grid; gap:14px; background:var(--paper); border:1px solid var(--line); border-radius:16px; }
+  #login h1 { font-size:1.7rem; line-height:1.2; margin-bottom:6px; }
   #source, #invite { max-width:520px; padding:16px; display:grid; gap:14px; }
   #source p, #invite p { margin:0; color:var(--soft); }
   #login p { margin:10px 0 0; color:var(--soft); }
@@ -33,21 +34,26 @@
   main { padding:16px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap:14px; margin:12px 0 32px; }
   .head { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
-  .card { background:var(--paper); border-radius:8px; overflow:hidden; box-shadow:0 0 0 1px var(--line); }
+  .card { background:var(--paper); border-radius:12px; overflow:hidden; box-shadow:0 0 0 1px var(--line); }
   .card.mine { box-shadow:0 0 0 4px var(--pick); }
   .open { display:block; width:100%; height:auto; padding:0; border:0; border-radius:0; aspect-ratio:3/2; background:#e4e8e3; }
   .open img { display:block; width:100%; height:100%; object-fit:contain; }
+  .choose { min-height:52px; padding:0 24px; border-radius:26px; overflow-wrap:anywhere; }
   .info { padding:8px 10px 10px; }
   .name { font-size:.9rem; overflow-wrap:anywhere; }
   .marks { min-height:1.4em; font-size:.85rem; color:var(--pick); font-weight:600; }
   .info .pick { width:100%; }
   dialog { width:100vw; height:100dvh; max-width:none; max-height:none; margin:0; padding:0; border:0; background:#111714; color:#fff; }
   dialog[open] { display:flex; flex-direction:column; }
-  #stage { flex:1; min-height:0; position:relative; overflow:hidden; container-type:size; }
+  #stage { flex:1; min-height:0; position:relative; overflow:hidden; container-type:size; touch-action:pan-y pinch-zoom; }
+  #badge { position:absolute; left:50%; top:24px; translate:-50% 0; max-width:90%; padding:10px 22px; border-radius:24px; background:#fff; color:#1d2a24; font-size:1.15rem; font-weight:700; text-align:center; opacity:0; pointer-events:none; }
+  #badge.good { background:var(--pick); color:#fff; }
   #big { position:absolute; left:50%; top:50%; translate:-50% -50%; width:100cqw; height:100cqh; object-fit:contain; }
   #big.side { width:100cqh; height:100cqw; }
   #bar { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; align-items:center; padding:10px; }
   #bigName { width:100%; text-align:center; }
+  #hint { display:none; width:100%; text-align:center; color:#b9c6be; font-size:.9rem; }
+  @media (pointer:coarse) { #hint { display:block; } }
   @media (max-width:600px) { /* keep the bar short, so the photos get the screen */
     header { gap:6px; padding:6px 10px; }
     header button { padding:0 12px; }
@@ -57,7 +63,15 @@
     #bar { gap:6px; padding:8px 6px; }
     #bar button { padding:0 12px; }
     #bigPick { order:-1; width:100%; min-height:52px; }
-    #bigName { order:-2; }
+    #bigName, #hint { order:-2; }
+    #bar button:not(#bigPick) { flex:1; background:transparent; border-color:#46554c; color:#fff; }
+    main { padding:12px; }
+    .choose { width:100%; }
+    .grid { grid-template-columns:1fr 1fr; gap:10px; }
+    .open { aspect-ratio:1; }
+    .open img { object-fit:cover; }
+    .info { padding:6px 8px 8px; }
+    .name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.8rem; }
   }
 </style>
 </head>
@@ -98,9 +112,10 @@
 </form>
 <main id="main"></main>
 <dialog id="viewer" aria-label="Photo">
-  <div id="stage"><img id="big" alt=""></div>
+  <div id="stage"><img id="big" alt=""><span id="badge" role="status"></span></div>
   <div id="bar">
     <span id="bigName"></span>
+    <span id="hint">Swipe right to select, left to skip</span>
     <button id="prev">Previous</button>
     <button id="bigPick"></button>
     <button id="next">Next</button>
@@ -340,21 +355,31 @@ function setPick(b, name) {
 
 // Remembers the last photo on this device, so choosing can continue after a break.
 const place = () => `last:${user}:${album}`;
-const remember = name => { if (people[me]) try { localStorage.setItem(place(), name); } catch { /* storage is off */ } };
-function continueButton() {
+function remember(name) {
+  if (!people[me]) return;
+  try { localStorage.setItem(place(), name); } catch { /* storage is off */ }
+  const b = document.querySelector('.choose');
+  if (b) b.textContent = 'Continue from ' + name;
+}
+function lastPhoto() {
   let last;
   try { last = localStorage.getItem(place()); } catch { /* storage is off */ }
-  if (!people[me] || names.indexOf(last) < 6) return [];
-  const b = el('button', '', `Continue from ${last}`);
-  b.onclick = () => { const c = card(last); c.scrollIntoView({ block: 'center' }); c.querySelector('.open').focus({ preventScroll: true }); };
+  return Object.hasOwn(ids, last ?? '') ? last : '';
+}
+function chooseButton() {
+  if (!people[me]) return [];
+  const last = lastPhoto(), b = el('button', 'main choose', last ? 'Continue from ' + last : 'Start choosing');
+  b.onclick = () => show(lastPhoto() || names[0]);
   return [b];
 }
 
-function toggle(name) {
+const toggle = name => pick(name, !picks[me][name]);
+function pick(name, on) {
   remember(name);
   $('error').textContent = '';
+  if (!!picks[me][name] === on) return;
   // Merges one photo at a time, so two phones or tabs never overwrite each other.
-  F.setDoc(picksDoc(me), { ids: { [name]: picks[me][name] ? F.deleteField() : true } }, { merge: true }).catch(fail);
+  F.setDoc(picksDoc(me), { ids: { [name]: on ? true : F.deleteField() } }, { merge: true }).catch(fail);
 }
 
 function marks() {
@@ -384,7 +409,7 @@ function draw() {
     shown = names;
     const g = el('div', 'grid');
     g.append(...names.map(card));
-    $('main').replaceChildren(...continueButton(), g);
+    $('main').replaceChildren(...chooseButton(), g);
   } else {
     const g = album ? null : groups(names, picks.sister, picks.brother);
     const sections = album ? [['Selected', names.filter(n => picks[album][n])]]
@@ -423,7 +448,7 @@ function show(name) {
   $('bigName').textContent = `${name} (${i + 1} of ${order.length})`;
   $('prev').disabled = i <= 0;
   $('next').disabled = i >= order.length - 1;
-  $('bigPick').hidden = !people[me];
+  $('bigPick').hidden = $('hint').hidden = !people[me];
   if (people[me]) setPick($('bigPick'), name);
   $('big').alt = name;
   remember(name);
@@ -445,14 +470,48 @@ $('next').onclick = () => step(1);
 $('turn').onclick = () => rotate((turn + 3) % 4);
 $('bigPick').onclick = () => toggle(current);
 $('close').onclick = () => $('viewer').close();
-$('viewer').onclose = () => { current = null; };
-let touch;
-$('stage').addEventListener('touchstart', e => { touch = e.touches.length === 1 && !(visualViewport?.scale > 1.01) ? e.touches[0] : null; }, { passive: true });
-$('stage').addEventListener('touchend', e => { // swipe left or right to move; pinching to zoom does not count
+$('viewer').onclose = () => {
+  const c = cards.get(current);
+  current = null;
+  endDrag();
+  if (c?.isConnected) c.scrollIntoView({ block: 'center' }); // back in the list at the same photo
+};
+// Swiping. For people who select: right selects, left leaves it out, and both move on. For the owner it only moves.
+const SWIPE = 70; // pixels
+let touch, badgeTimer;
+function badge(text, good, strength = 1) {
+  clearTimeout(badgeTimer);
+  $('badge').textContent = text;
+  $('badge').className = good ? 'good' : '';
+  $('badge').style.opacity = strength;
+}
+function drag(x) {
+  $('big').style.translate = x ? `calc(-50% + ${x}px) -50%` : '';
+}
+function endDrag() { touch = null; drag(0); $('badge').style.opacity = 0; }
+$('stage').addEventListener('touchstart', e => {
+  endDrag();
+  if (e.touches.length === 1 && !(visualViewport?.scale > 1.01)) touch = e.touches[0]; // two fingers zoom
+}, { passive: true });
+$('stage').addEventListener('touchmove', e => {
+  if (!touch) return;
+  const x = e.touches[0].clientX - touch.clientX, y = e.touches[0].clientY - touch.clientY;
+  if (Math.abs(x) < 2 * Math.abs(y)) return;
+  drag(x);
+  if (people[me]) badge(x > 0 ? 'Select' : picks[me][current] ? 'Remove' : 'Skip', x > 0, Math.min(1, Math.abs(x) / SWIPE));
+}, { passive: true });
+$('stage').addEventListener('touchcancel', endDrag);
+$('stage').addEventListener('touchend', e => {
   if (!touch) return;
   const x = e.changedTouches[0].clientX - touch.clientX, y = e.changedTouches[0].clientY - touch.clientY;
-  touch = null;
-  if (Math.abs(x) > 50 && Math.abs(x) > 2 * Math.abs(y)) step(x < 0 ? 1 : -1);
+  endDrag();
+  if (Math.abs(x) < SWIPE || Math.abs(x) < 2 * Math.abs(y)) return;
+  if (!people[me]) return step(x < 0 ? 1 : -1);
+  const had = !!picks[me][current], last = current === order.at(-1);
+  pick(current, x > 0);
+  badge((x > 0 ? 'Selected' : had ? 'Removed' : 'Skipped') + (last ? '. That was the last photo' : ''), x > 0);
+  badgeTimer = setTimeout(() => { $('badge').style.opacity = 0; }, last ? 2500 : 700);
+  step(1);
 }, { passive: true });
 $('viewer').onkeydown = e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); };
 $('tabAll').onclick = () => { tab = 'all'; draw(); scrollTo(0, 0); };

@@ -1,0 +1,15 @@
+# Never put wedding photos or secrets on GitHub
+photos.json
+*.jpg
+*.jpeg
+*.png
+*.JPG
+*.JPEG
+*.PNG
+*.log
+.env*
+*service-account*.json
+*adminsdk*.json
+.firebase/
+.claude/
+node_modules/

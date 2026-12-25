@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Wedding photos</title>
+<style>
+  :root { --bg:#f5f6f3; --ink:#1d2a24; --soft:#5b6a62; --line:#d5dbd5; --pick:#0b6b4b; --paper:#fff; --bad:#a32020; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui, sans-serif; }
+  button, input { font:inherit; }
+  button { min-height:44px; padding:0 16px; border:1px solid var(--line); border-radius:8px; background:var(--paper); color:var(--ink); cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  :focus-visible { outline:3px solid #e0a100; outline-offset:2px; }
+  button.on, .main { background:var(--pick); border-color:var(--pick); color:#fff; font-weight:600; }
+  h1 { font-size:1.4rem; margin:0; } h2 { font-size:1.15rem; margin:0; }
+  #login { max-width:340px; margin:14vh auto 0; padding:0 20px; display:grid; gap:14px; }
+  #login label { display:grid; gap:4px; }
+  #login input { height:48px; padding:0 12px; border:1px solid var(--soft); border-radius:8px; background:var(--paper); color:var(--ink); }
+  header { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px; background:var(--bg); border-bottom:1px solid var(--line); }
+  #status { margin-left:auto; color:var(--soft); }
+  #error { color:var(--bad); margin:0; padding:0 16px; } #error:not(:empty) { padding:10px 16px; }
+  main { padding:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap:14px; margin:12px 0 32px; }
+  .head { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+  .card { background:var(--paper); border-radius:8px; overflow:hidden; box-shadow:0 0 0 1px var(--line); }
+  .card.mine { box-shadow:0 0 0 4px var(--pick); }
+  .open { display:block; width:100%; height:auto; padding:0; border:0; border-radius:0; aspect-ratio:3/2; background:#e4e8e3; }
+  .open img { display:block; width:100%; height:100%; object-fit:contain; }
+  .info { padding:8px 10px 10px; }
+  .name { font-size:.9rem; overflow-wrap:anywhere; }
+  .marks { min-height:1.4em; font-size:.85rem; color:var(--pick); font-weight:600; }
+  .info .pick { width:100%; }
+  dialog { width:100vw; height:100dvh; max-width:none; max-height:none; margin:0; padding:0; border:0; background:#111714; color:#fff; }
+  dialog[open] { display:flex; flex-direction:column; }
+  #stage { flex:1; min-height:0; position:relative; overflow:hidden; container-type:size; }
+  #big { position:absolute; left:50%; top:50%; translate:-50% -50%; width:100cqw; height:100cqh; object-fit:contain; }
+  #big.side { width:100cqh; height:100cqw; }
+  #bar { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; align-items:center; padding:10px; }
+  #bigName { width:100%; text-align:center; }
+</style>
+</head>
+<body>
+<form id="login" hidden>
+  <h1>Wedding photos</h1>
+  <label>Username <input id="user" autocomplete="username" autocapitalize="none" required></label>
+  <label>Password <input id="pass" type="password" autocomplete="current-password" required></label>
+  <button class="main">Sign in</button>
+</form>
+<header id="top" hidden>
+  <button id="tabAll">All photos</button>
+  <button id="tabSel">Selected photos</button>
+  <button id="add">Load photo list</button>
+  <input id="files" type="file" accept=".json" hidden>
+  <span id="status" role="status"></span>
+  <button id="out">Sign out</button>
+</header>
+<p id="error" role="alert"></p>
+<main id="main"></main>
+<dialog id="viewer" aria-label="Photo">
+  <div id="stage"><img id="big" alt=""></div>
+  <div id="bar">
+    <span id="bigName"></span>
+    <button id="prev">Previous</button>
+    <button id="bigPick"></button>
+    <button id="next">Next</button>
+    <button id="turn">Rotate</button>
+    <button id="close">Close</button>
+  </div>
+</dialog>
+
+<script type="module">
+import { firebaseConfig } from './config.js';
+import { groups } from './groups.js';
+const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
+const { initializeApp } = await import(sdk + 'firebase-app.js');
+const A = await import(sdk + 'firebase-auth.js');
+const F = await import(sdk + 'firebase-firestore.js');
+
+const emu = location.hostname === 'localhost' && location.search === '?emu'; // local testing only
+const app = initializeApp(emu ? { projectId: 'demo-wedding', apiKey: 'demo' } : firebaseConfig);
+const auth = A.getAuth(app);
+// Saved on the device first, so a selection survives a lost connection or a closed tab.
+const db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({
+  cacheSizeBytes: F.CACHE_SIZE_UNLIMITED, tabManager: F.persistentMultipleTabManager() }) });
+if (emu) {
+  A.connectAuthEmulator(auth, 'http://localhost:9099');
+  F.connectFirestoreEmulator(db, 'localhost', 8080);
+}
+
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text || '' });
+const PEOPLE = { sister: 'Sister', brother: 'Brother-in-law' };
+const picks = { sister: {}, brother: {} };
+const loaded = {}, pending = {}, cards = new Map();
+let me, ids = {}, names = [], tab, shown = [], current, leaving = false;
+
+const fail = e => {
+  console.error(e);
+  $('error').textContent = e.code === 'permission-denied' ? 'This login does not have access.'
+    : e.code === 'unavailable' ? 'No internet connection. Check it and try again.'
+    : 'Something went wrong: ' + (e.code || e.message);
+};
+
+$('login').onsubmit = async ev => {
+  ev.preventDefault();
+  $('error').textContent = '';
+  try {
+    await A.signInWithEmailAndPassword(auth, $('user').value.trim().toLowerCase() + '@wedding.example', $('pass').value);
+    $('pass').value = '';
+  } catch (e) {
+    if (e.code === 'auth/network-request-failed') fail({ code: 'unavailable' });
+    else if (e.code === 'auth/too-many-requests') $('error').textContent = 'Too many tries. Wait a few minutes and try again.';
+    else $('error').textContent = 'Wrong username or password.';
+  }
+};
+
+A.onAuthStateChanged(auth, user => {
+  $('login').hidden = !!user;
+  $('top').hidden = !user;
+  if (!user) { if (me && !leaving) location.reload(); return; } // signed out in another tab
+  me = user.email.split('@')[0];
+  tab = PEOPLE[me] ? 'all' : 'sel';
+  $('tabAll').hidden = !PEOPLE[me];
+  $('add').hidden = me !== 'owner';
+  F.onSnapshot(F.doc(db, 'meta', 'list'), s => { ids = s.data()?.photos || {}; names = Object.keys(ids).sort(); loaded.list = true; draw(); }, fail);
+  for (const who in PEOPLE)
+    F.onSnapshot(F.doc(db, 'picks', who), { includeMetadataChanges: true }, s => {
+      picks[who] = s.data()?.ids || {};
+      pending[who] = s.metadata.hasPendingWrites;
+      loaded[who] = true;
+      refresh();
+    }, fail);
+});
+
+// Photos stay in Google Drive. This works while the Drive folder is shared by link.
+const drive = (name, width) => `https://drive.google.com/thumbnail?id=${encodeURIComponent(ids[name])}&sz=w${width}`;
+function load(img, src, tries = 0) {
+  img.onerror = () => { // Drive sometimes refuses when many photos load at once
+    if (tries < 4) setTimeout(() => { if (img.dataset.src === src) load(img, src, tries + 1); }, 1500 * 2 ** tries);
+    else $('error').textContent = 'Some photos did not load from Google Drive. Reload the page to try again.';
+  };
+  img.dataset.src = src;
+  img.src = tries ? src + '&retry=' + tries : src;
+}
+
+function card(name) {
+  if (cards.has(name)) return cards.get(name);
+  const c = el('article', 'card'), open = el('button', 'open'), img = el('img'), info = el('div', 'info');
+  img.alt = name;
+  img.loading = 'lazy';
+  open.append(img);
+  open.onclick = () => show(name);
+  info.append(el('div', 'name', name), el('div', 'marks'));
+  if (PEOPLE[me]) {
+    const b = el('button', 'pick');
+    b.onclick = () => toggle(name);
+    info.append(b);
+  }
+  c.append(open, info);
+  cards.set(name, c);
+  load(img, drive(name, 480));
+  return c;
+}
+
+function setPick(b, name) {
+  const on = !!picks[me]?.[name];
+  b.textContent = on ? 'Selected ✓' : 'Select';
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', on);
+}
+
+function toggle(name) {
+  $('error').textContent = '';
+  // Merges one photo at a time, so two phones or tabs never overwrite each other.
+  F.setDoc(F.doc(db, 'picks', me), { ids: { [name]: picks[me][name] ? F.deleteField() : true } }, { merge: true }).catch(fail);
+}
+
+function marks() {
+  for (const [name, c] of cards) {
+    c.querySelector('.marks').textContent = Object.keys(PEOPLE).filter(w => picks[w][name]).map(w => PEOPLE[w]).join(' + ');
+    c.classList.toggle('mine', !!picks[me]?.[name]);
+    const b = c.querySelector('.pick');
+    if (b) setPick(b, name);
+  }
+}
+
+function refresh() {
+  marks();
+  if (current && PEOPLE[me]) setPick($('bigPick'), current);
+  $('status').textContent = PEOPLE[me]
+    ? `${Object.keys(picks[me]).length} selected · ${pending[me] ? 'Saving…' : 'Saved'}` : '';
+  if (tab === 'sel' || !cards.size) draw(); // !cards.size: the list may arrive before the selections
+}
+
+function draw() {
+  $('tabAll').classList.toggle('on', tab === 'all');
+  $('tabSel').classList.toggle('on', tab === 'sel');
+  if (!loaded.list || !loaded.sister || !loaded.brother) return void ($('main').textContent = 'Loading…');
+  if (!names.length) return void ($('main').textContent = 'No photos added yet.');
+  if (tab === 'all') {
+    shown = names;
+    const g = el('div', 'grid');
+    g.append(...names.map(card));
+    $('main').replaceChildren(g);
+  } else {
+    const g = groups(names, picks.sister, picks.brother);
+    shown = [...g.both, ...g.sister, ...g.brother];
+    $('main').replaceChildren(...[['Both selected', g.both], ['Only sister', g.sister], ['Only brother-in-law', g.brother]].map(([title, list]) => {
+      const s = el('section'), head = el('div', 'head'), grid = el('div', 'grid'), copy = el('button', '', 'Copy photo names');
+      copy.disabled = !list.length;
+      copy.onclick = () => navigator.clipboard.writeText(list.join('\n')).then(() => copy.textContent = 'Copied', fail);
+      head.append(el('h2', '', `${title} (${list.length})`), copy);
+      grid.append(...list.map(card));
+      s.append(head, grid);
+      return s;
+    }));
+  }
+  marks();
+}
+
+let order = [];
+let turn = 0;
+function rotate(quarter) {
+  turn = quarter;
+  $('big').style.rotate = turn * 90 + 'deg';
+  $('big').classList.toggle('side', turn % 2 === 1);
+}
+function show(name) {
+  rotate(0);
+  if (!$('viewer').open) { order = [...shown]; $('viewer').showModal(); }
+  current = name;
+  const i = order.indexOf(name);
+  $('bigName').textContent = `${name} (${i + 1} of ${order.length})`;
+  $('prev').disabled = i <= 0;
+  $('next').disabled = i >= order.length - 1;
+  $('bigPick').hidden = !PEOPLE[me];
+  if (PEOPLE[me]) setPick($('bigPick'), name);
+  $('big').alt = name;
+  $('big').removeAttribute('src');
+  load($('big'), drive(name, 1600));
+}
+const step = d => { const n = order[order.indexOf(current) + d]; if (n) show(n); };
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('turn').onclick = () => rotate((turn + 3) % 4);
+$('bigPick').onclick = () => toggle(current);
+$('close').onclick = () => $('viewer').close();
+$('viewer').onclose = () => { current = null; };
+$('viewer').onkeydown = e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); };
+$('tabAll').onclick = () => { tab = 'all'; draw(); scrollTo(0, 0); };
+$('tabSel').onclick = () => { tab = 'sel'; draw(); scrollTo(0, 0); };
+
+$('add').onclick = () => $('files').click();
+$('files').onchange = async () => {
+  $('error').textContent = '';
+  try {
+    const photos = JSON.parse(await $('files').files[0].text());
+    if (!Object.keys(photos).length || !Object.values(photos).every(id => /^[\w-]{20,}$/.test(id))) throw new Error('This is not the photo list file.');
+    await F.setDoc(F.doc(db, 'meta', 'list'), { photos }, { merge: true });
+    $('status').textContent = `${Object.keys(photos).length} photos loaded`;
+  } catch (e) { fail(e); }
+  $('files').value = '';
+};
+addEventListener('beforeunload', e => { if (pending[me]) e.preventDefault(); });
+
+$('out').onclick = async () => {
+  if (pending[me]) return void ($('error').textContent = 'Still saving. Wait until it finishes, then sign out.');
+  try {
+    leaving = true;
+    $('main').replaceChildren();
+    await A.signOut(auth);
+    await F.terminate(db);
+    // Remove the photo list and selections from this device. Another open tab can block this, so do not wait forever.
+    await Promise.race([F.clearIndexedDbPersistence(db), new Promise(r => setTimeout(r, 3000))]);
+  } catch (e) { console.error(e); }
+  location.reload();
+};
+</script>
+</body>
+</html>

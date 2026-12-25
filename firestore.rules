@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    // Only these three logins exist for the app. Any other account gets nothing.
+    function isUser(who) {
+      return request.auth != null
+        && request.auth.token.email == who + '@wedding.example';
+    }
+    function family() { return isUser('owner') || isUser('sister') || isUser('brother'); }
+
+    match /meta/list {
+      allow read: if family();
+      allow create, update: if isUser('owner');
+    }
+    // Each person can change only their own selections. Nobody can delete the list.
+    match /picks/{who} {
+      allow read: if family();
+      allow create, update: if who in ['sister', 'brother'] && isUser(who)
+        && request.resource.data.keys().hasOnly(['ids'])
+        && request.resource.data.ids is map;
+    }
+  }
+}

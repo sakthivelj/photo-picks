@@ -15,10 +15,11 @@ Photos stay in Google Drive and are shown from there, so the Drive folder must s
    and `isUser(who)` (see `live/`, which is not on GitHub).
    Do steps 2 and 3 before this one, so nobody else can register those names.
 5. Publish this folder with GitHub Pages.
-6. `python get_list.py DRIVE_FOLDER_ID SISTER_USERNAME BROTHER_USERNAME`, sign in as the owner, press **Load photo list**, choose `photos.json`.
-   Do this again if photos are added to the folder.
+6. Enable the Google Drive API in the project and allow it on the Firebase browser key.
+7. Sign in as the owner, press **Change Drive link**, paste the folder link and enter the two usernames.
+   Press **Update photos** again whenever photos are added to the folder.
 
-Anyone who has the Drive link can open the photos without a login. Never commit `photos.json`.
+Anyone who has the Drive link can open the photos without a login.
 
 ## Check
 

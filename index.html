@@ -18,8 +18,10 @@
   button.on, .main { background:var(--pick); border-color:var(--pick); color:#fff; font-weight:600; }
   h1 { font-size:1.4rem; margin:0; } h2 { font-size:1.15rem; margin:0; }
   #login { max-width:340px; margin:14vh auto 0; padding:0 20px; display:grid; gap:14px; }
-  #login label { display:grid; gap:4px; }
-  #login input { height:48px; padding:0 12px; border:1px solid var(--soft); border-radius:8px; background:var(--paper); color:var(--ink); }
+  #source { max-width:520px; padding:16px; display:grid; gap:14px; }
+  #source p { margin:0; color:var(--soft); }
+  #login label, #source label { display:grid; gap:4px; }
+  #login input, #source input { height:48px; padding:0 12px; border:1px solid var(--soft); border-radius:8px; background:var(--paper); color:var(--ink); }
   header { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px; background:var(--bg); border-bottom:1px solid var(--line); }
   #status { margin-left:auto; color:var(--soft); }
   #error { color:var(--bad); margin:0; padding:0 16px; } #error:not(:empty) { padding:10px 16px; }
@@ -53,12 +55,18 @@
 <header id="top" hidden>
   <button id="tabAll" hidden>All photos</button>
   <button id="tabSel">Selected photos</button>
-  <button id="add" hidden>Load photo list</button>
-  <input id="files" type="file" accept=".json" hidden>
+  <button id="add" hidden>Change Drive link</button>
   <span id="status" role="status"></span>
   <button id="out">Sign out</button>
 </header>
 <p id="error" role="alert"></p>
+<form id="source" hidden>
+  <label>Google Drive folder link <input id="link" type="url" required placeholder="https://drive.google.com/drive/folders/…"></label>
+  <label>Sister's username <input id="sisterName" autocapitalize="none" autocomplete="off" required></label>
+  <label>Brother-in-law's username <input id="brotherName" autocapitalize="none" autocomplete="off" required></label>
+  <p>Share the folder as "Anyone with the link". Press Update photos again whenever you add photos to it.</p>
+  <button class="main" id="update">Update photos</button>
+</form>
 <main id="main"></main>
 <dialog id="viewer" aria-label="Photo">
   <div id="stage"><img id="big" alt=""></div>
@@ -96,7 +104,7 @@ const el = (tag, cls, text) => Object.assign(document.createElement(tag), { clas
 const PEOPLE = { sister: 'Sister', brother: 'Brother-in-law' };
 const picks = { sister: {}, brother: {} };
 const loaded = {}, pending = {}, cards = new Map();
-let user, me, ids = {}, names = [], tab = 'all', shown = [], current, leaving = false;
+let user, me, list = {}, ids = {}, names = [], tab = 'all', shown = [], current, leaving = false;
 
 const fail = e => {
   console.error(e);
@@ -124,11 +132,12 @@ A.onAuthStateChanged(auth, u => {
   if (!u) { if (user && !leaving) location.reload(); return; } // signed out in another tab
   user = u.email.split('@')[0];
   F.onSnapshot(F.doc(db, 'meta', 'list'), s => {
-    ids = s.data()?.photos || {};
+    list = s.data() || {};
+    ids = list.photos || {};
     names = Object.keys(ids).sort();
     // Who is sister or brother comes from the private list, so no names are in this public code.
     // This only sets what is shown; firestore.rules decides what each login may do.
-    me = s.data()?.roles?.[user] || 'owner';
+    me = list.roles?.[user] || 'owner';
     if (!PEOPLE[me]) tab = 'sel';
     $('tabAll').hidden = !PEOPLE[me];
     $('add').hidden = me !== 'owner';
@@ -263,16 +272,55 @@ $('viewer').onkeydown = e => { if (e.key === 'ArrowLeft') step(-1); if (e.key ==
 $('tabAll').onclick = () => { tab = 'all'; draw(); scrollTo(0, 0); };
 $('tabSel').onclick = () => { tab = 'sel'; draw(); scrollTo(0, 0); };
 
-$('add').onclick = () => $('files').click();
-$('files').onchange = async () => {
+$('add').onclick = () => {
+  $('source').hidden = !$('source').hidden;
+  $('link').value = list.folder ? 'https://drive.google.com/drive/folders/' + list.folder : '';
+  for (const who in PEOPLE) $(who + 'Name').value = Object.keys(list.roles || {}).find(n => list.roles[n] === who) || '';
+};
+
+// Lists a folder that is shared by link. The key cannot read private Drive files.
+async function folderPhotos(folder) {
+  const photos = {};
+  let page = '';
+  do {
+    const query = new URLSearchParams({ key: firebaseConfig.apiKey, pageSize: 1000, orderBy: 'name', pageToken: page,
+      q: `'${folder}' in parents and mimeType contains 'image/' and trashed = false`,
+      fields: 'nextPageToken,files(id,name)', supportsAllDrives: true, includeItemsFromAllDrives: true });
+    const res = await fetch('https://www.googleapis.com/drive/v3/files?' + query);
+    const data = await res.json();
+    if (res.status === 404) break;
+    if (!res.ok) throw new Error(data.error?.message || 'Google Drive did not answer');
+    for (const { id, name } of data.files) {
+      let label = name;
+      for (let n = 2; Object.hasOwn(photos, label); n++) label = `${name} (${n})`; // Drive allows repeated names
+      photos[label] = id;
+    }
+    page = data.nextPageToken || '';
+  } while (page);
+  return photos;
+}
+
+$('source').onsubmit = async ev => {
+  ev.preventDefault();
   $('error').textContent = '';
+  const folder = $('link').value.match(/^https:\/\/drive\.google\.com\/.*folders\/([\w-]{10,})/)?.[1];
+  const [sister, brother] = ['sister', 'brother'].map(w => $(w + 'Name').value.trim().toLowerCase());
+  if (!folder) return void ($('error').textContent = 'That is not a Google Drive folder link.');
+  if (sister === brother) return void ($('error').textContent = 'The two usernames must be different.');
+  $('update').disabled = true;
+  $('update').textContent = 'Updating…';
   try {
-    const { photos = {}, roles = {} } = JSON.parse(await $('files').files[0].text());
-    if (!Object.keys(photos).length || Object.values(roles).sort().join() !== 'brother,sister' || !Object.values(photos).every(id => /^[\w-]{20,}$/.test(id))) throw new Error('This is not the photo list file.');
-    await F.setDoc(F.doc(db, 'meta', 'list'), { photos, roles });
-    $('status').textContent = `${Object.keys(photos).length} photos loaded`;
+    const photos = await folderPhotos(folder);
+    const count = Object.keys(photos).length;
+    if (!count) $('error').textContent = 'No photos found, so nothing was changed. Share the folder as "Anyone with the link" and try again.';
+    else {
+      await F.setDoc(F.doc(db, 'meta', 'list'), { photos, folder, roles: { [sister]: 'sister', [brother]: 'brother' } });
+      $('source').hidden = true;
+      $('status').textContent = `${count} photos loaded`;
+    }
   } catch (e) { fail(e); }
-  $('files').value = '';
+  $('update').disabled = false;
+  $('update').textContent = 'Update photos';
 };
 addEventListener('beforeunload', e => { if (pending[me]) e.preventDefault(); });
 

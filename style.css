@@ -29,7 +29,7 @@ input:not([type=checkbox]) { width:100%; height:48px; padding:0 12px; border:1px
 #welcome { min-height:100dvh; display:grid; grid-template-columns:minmax(0,1fr) 380px; gap:36px clamp(24px,5vw,80px); align-items:center; padding:clamp(96px,12vh,120px) clamp(16px,6vw,110px) 48px; background:radial-gradient(90% 90% at 15% 0%, #fff3b8 0, transparent 60%), #ffd84a; color:var(--maroon); overflow:hidden; position:relative; }
 .say, #login { position:relative; z-index:1; }
 .say { max-width:620px; } .say::before { content:''; position:absolute; inset:-60px -70px; z-index:-1; background:radial-gradient(closest-side, #ffefa6f2 45%, #ffefa600); } .say p { color:var(--ink); font-size:1.15rem; font-weight:500; max-width:44ch; text-shadow:0 0 8px #fff3b8, 0 0 16px #fff3b8, 0 0 28px #fff3b8; }
-.say .brand { color:var(--kumkum); font-family:var(--display); font-size:1.4rem; margin-bottom:18px; }
+.say .brand { color:var(--kumkum); font-family:var(--display); font-size:2.2rem; line-height:1; margin-bottom:22px; display:flex; align-items:center; gap:14px; }
 .say h1 { font-size:clamp(2.3rem, 5vw, 4.6rem); margin-bottom:18px; text-shadow:0 0 10px #fff3b8, 0 0 26px #fff3b8; }
 #login { padding:28px 24px; display:grid; gap:14px; background:var(--paper); color:var(--ink); border-radius:18px; box-shadow:0 20px 50px #6d0f3040; }
 #login h2 { font-size:1.45rem; }

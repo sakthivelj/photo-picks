@@ -197,7 +197,7 @@ function refresh(changedState) {
 function draw() {
   const e = event(), ready = lists.mine && lists.invited;
   $('home').hidden = !eventId;
-  $('title').textContent = e?.title || 'Photo Picks';
+  $('title').textContent = e?.title || 'Maalai';
   $('status').textContent = notice;
   if (!ready) return void ($('main').textContent = 'Loading…');
   if (!eventId) return drawHome();

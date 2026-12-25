@@ -1,47 +1,47 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
-    // The family album is for these three logins. Any other account gets only an album the owner gave it.
-    function isUser(who) {
-      return request.auth != null
-        && request.auth.token.email == who;
-    }
-    function owner() { return isUser('owner@wedding.example'); }
-    function sister() { return isUser('sister@wedding.example'); }
-    function brother() { return isUser('brother@wedding.example'); }
-    function family() { return owner() || sister() || brother(); }
+    // Emails must be confirmed: anyone can sign up, and could type someone else's address.
+    function confirmed() { return request.auth != null && request.auth.token.email_verified == true; }
+    // The person whose Google Drive the drive-script reads.
+    function owner() { return confirmed() && request.auth.token.email == 'owner@wedding.example'; }
 
-    // Lets the page ask who is signed in. Nothing is stored here.
-    match /role/{who} {
-      allow get: if (who == 'owner' && owner()) || (who == 'sister' && sister()) || (who == 'brother' && brother());
+    // Lets drive-script ask who is calling. Nothing is stored here.
+    match /role/owner {
+      allow get: if owner();
     }
-    match /meta/list {
-      allow read: if family();
-      allow create, update: if owner();
-    }
-    // Each person can change only their own selections. Nobody can delete the list.
-    match /picks/{who} {
-      allow read: if family();
-      allow create, update: if ((who == 'sister' && sister()) || (who == 'brother' && brother()))
-        && request.resource.data.keys().hasOnly(['ids'])
-        && request.resource.data.ids is map;
-    }
-    // One private album per invited email. The email must be verified: anyone can type someone else's.
-    match /albums/{email} {
-      function mine() {
-        return request.auth != null
-          && request.auth.token.email_verified == true
-          && request.auth.token.email == email;
+
+    // One event per wedding. The photographer runs it; the people in it choose photos.
+    match /events/{event} {
+      function runs(e) { return request.auth != null && e.owner == request.auth.uid; }
+      function invited(e) { return confirmed() && request.auth.token.email in e.people; }
+      function valid(e) {
+        return e.keys().hasOnly(['owner', 'ownerEmail', 'title', 'folder', 'private', 'photos', 'people', 'labels'])
+          && e.title is string && e.title.size() > 0 && e.title.size() <= 100
+          && e.folder is string && e.photos is map && e.labels is map
+          && e.people is list && e.people.size() > 0 && e.people.size() <= 10
+          // drive-script opens restricted folders of private events, so only its owner may make one.
+          && e.private is bool && (!e.private || owner());
       }
-      allow get: if owner() || mine();
-      allow list, create, update, delete: if owner();
-      // Selections are kept per folder, so a new folder starts empty and an old one comes back.
-      match /picks/{folder} {
-        allow read: if owner() || mine();
-        allow create, update: if mine()
-          && get(/databases/$(db)/documents/albums/$(email)).data.folder == folder
-          && request.resource.data.keys().hasOnly(['ids'])
-          && request.resource.data.ids is map;
+      allow read: if runs(resource.data) || invited(resource.data);
+      allow create: if confirmed() && runs(request.resource.data)
+        && request.resource.data.ownerEmail == request.auth.token.email && valid(request.resource.data);
+      allow update: if runs(resource.data) && valid(request.resource.data)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['owner', 'ownerEmail', 'folder', 'private']);
+      allow delete: if runs(resource.data);
+
+      // One document per person: { ids, done }. Sending the final selection sets done and locks it.
+      match /picks/{email} {
+        function parent() { return get(/databases/$(db)/documents/events/$(event)).data; }
+        allow read: if runs(parent()) || invited(parent());
+        allow create, update: if invited(parent()) && request.auth.token.email == email
+          && (resource == null || resource.data.get('done', null) == null)
+          && request.resource.data.keys().hasOnly(['ids', 'done'])
+          && request.resource.data.ids is map
+          && (request.resource.data.get('done', null) == null || request.resource.data.done == request.time);
+        // Only the photographer can reopen a final selection, and can change nothing else in it.
+        allow update: if runs(parent()) && request.resource.data.done == null
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done']);
       }
     }
   }

@@ -28,10 +28,12 @@ function answer(q) {
     return { files };
   }
 
-  if (q.action !== 'photos' || typeof q.album !== 'string' || !q.album || !Array.isArray(q.ids) || q.ids.length > 8 || !q.ids.every(isId)) return { error: 'Invalid request.' };
-  const album = ask('albums/' + encodeURIComponent(q.album) + '?mask.fieldPaths=folder', q.token);
-  if (album.getResponseCode() !== 200) return { error: 'This login does not have access to these photos.' };
-  const folder = JSON.parse(album.getContentText()).fields.folder.stringValue;
+  if (q.action !== 'photos' || typeof q.event !== 'string' || !/^\w{10,40}$/.test(q.event) || !Array.isArray(q.ids) || q.ids.length > 8 || !q.ids.every(isId)) return { error: 'Invalid request.' };
+  const event = ask('events/' + q.event + '?mask.fieldPaths=folder&mask.fieldPaths=private', q.token);
+  if (event.getResponseCode() !== 200) return { error: 'This login does not have access to these photos.' };
+  const fields = JSON.parse(event.getContentText()).fields, folder = fields.folder.stringValue;
+  // The rules let only the owner of this Drive make a private event. Without this, anyone could name one of these folders.
+  if (!fields.private.booleanValue) return { error: 'This event does not use private photos.' };
   const allowed = q.ids.filter(id => inFolder(id, folder));
   const images = UrlFetchApp.fetchAll(allowed.map(id => ({
     url: 'https://drive.google.com/thumbnail?id=' + id + '&sz=w' + (q.large ? 1600 : 480),

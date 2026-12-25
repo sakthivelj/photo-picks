@@ -1,0 +1,628 @@
+import { firebaseConfig, driveScript } from './config.js';
+import { groups } from './groups.js';
+const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
+const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
+
+const params = new URLSearchParams(location.search);
+const emu = location.hostname === 'localhost' && params.has('emu'); // local testing only
+const app = initializeApp(emu ? { projectId: 'demo-wedding', apiKey: 'demo' } : firebaseConfig);
+const auth = A.getAuth(app);
+// Saved on the device first, so a selection survives a lost connection or a closed tab.
+const db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({
+  cacheSizeBytes: F.CACHE_SIZE_UNLIMITED, tabManager: F.persistentMultipleTabManager() }) });
+if (emu) {
+  A.connectAuthEmulator(auth, 'http://localhost:9099', { disableWarnings: true });
+  F.connectFirestoreEmulator(db, 'localhost', 8080);
+}
+
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text, ...children) => { const e = Object.assign(document.createElement(tag), { className: cls || '', textContent: text || '' }); e.append(...children); return e; };
+const button = (text, onclick, cls) => Object.assign(el('button', cls, text), { onclick, type: 'button' });
+const site = location.origin + location.pathname;
+
+// ---------- State ----------
+let user, uid, leaving = false;
+const lists = {};             // events I run, events I am invited to: Map of id -> event
+const picks = new Map();      // event id -> { email: { ids, done, pending } }
+const stopPicks = new Map(), onServer = new Set();
+let eventId = params.get('e') || '', tab = '', autoOpened = false;
+let ids = {}, names = [], shown = [], order = [], current;
+const cards = new Map(), bigs = new Map();
+
+const event = () => lists.mine?.get(eventId) || lists.invited?.get(eventId);
+const runs = e => e?.owner === uid;
+const isGuest = e => !!e?.people.includes(user);
+const pickOf = (id, email) => picks.get(id)?.[email] || { ids: {}, done: null };
+const mine = () => pickOf(eventId, user);
+const canPick = () => isGuest(event()) && !mine().done;
+const nameOf = (e, email) => e.labels[email] || email;
+const chosen = (e, email, id) => { const p = pickOf(id, email).ids; return Object.keys(p).filter(n => Object.hasOwn(e.photos, n)).length; };
+const day = t => t.toDate().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+const explain = e => e.code === 'permission-denied' ? 'This login does not have access, or the selection is already final.'
+  : ['unavailable', 'auth/network-request-failed'].includes(e.code) ? 'No internet connection. Check it and try again.'
+  : e.code === 'auth/too-many-requests' ? 'Too many tries. Wait a few minutes and try again.'
+  : 'Something went wrong: ' + (e.code || e.message);
+let notice = '', noticeTimer;
+function say(text) { // stays for a while, even when new data redraws the page
+  notice = $('status').textContent = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { notice = ''; draw(); }, 6000);
+}
+const fail = e => { console.error(e); $('error').textContent = explain(e); };
+
+// ---------- Signing in ----------
+const note = text => { $('loginNote').textContent = text; };
+$('google').onclick = async () => {
+  note('');
+  const google = new A.GoogleAuthProvider();
+  google.setCustomParameters({ prompt: 'select_account' });
+  try { await A.signInWithPopup(auth, google); }
+  catch (e) {
+    if (['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(e.code)) return;
+    note(e.code === 'auth/popup-blocked' ? 'Your browser blocked the Google window. Allow pop-ups for this site and try again.' : explain(e));
+  }
+};
+$('peek').onchange = () => { $('pass').type = $('peek').checked ? 'text' : 'password'; };
+const typedEmail = () => $('user').value.trim().toLowerCase();
+$('login').onsubmit = async ev => {
+  ev.preventDefault();
+  note('');
+  try { await A.signInWithEmailAndPassword(auth, typedEmail(), $('pass').value); }
+  catch (e) {
+    note(['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email'].includes(e.code)
+      ? 'Wrong email or password. New here? Press Create account. Invited? Get a password link.' : explain(e));
+  }
+};
+$('join').onclick = async () => {
+  note('');
+  if (!$('login').reportValidity()) return;
+  if ($('pass').value.length < 8) return note('Use a password with at least 8 characters.');
+  try {
+    const { user: made } = await A.createUserWithEmailAndPassword(auth, typedEmail(), $('pass').value);
+    await A.sendEmailVerification(made, { url: site });
+  } catch (e) {
+    note(e.code === 'auth/email-already-in-use' ? 'This email already has an account. Sign in, or get a password link.'
+      : e.code === 'auth/weak-password' ? 'Use a longer password.' : explain(e));
+  }
+};
+const sendPasswordLink = email => A.sendPasswordResetEmail(auth, email, { url: site });
+$('reset').onclick = async () => {
+  note('');
+  if (!$('user').value || !$('user').reportValidity()) return note('Type your email first.');
+  try { await sendPasswordLink(typedEmail()); note('If this email has an account, a password link is on its way. Check your inbox and spam folder.'); }
+  catch (e) { note(explain(e)); }
+};
+
+A.onAuthStateChanged(auth, u => {
+  $('welcome').hidden = !!u;
+  $('top').hidden = !u;
+  if (!u) { if (user && !leaving) location.reload(); return; } // signed out in another tab
+  if (user) return location.reload(); // someone else signed in from another tab
+  user = u.email.toLowerCase();
+  uid = u.uid;
+  $('pass').value = '';
+  $('who').textContent = user;
+  if (!u.emailVerified) return askToConfirm(u);
+  const events = F.collection(db, 'events');
+  watch('mine', F.query(events, F.where('owner', '==', uid)));
+  watch('invited', F.query(events, F.where('people', 'array-contains', user)));
+  draw();
+});
+
+function askToConfirm(u) {
+  $('home').hidden = true;
+  const again = button('Send the email again', async () => {
+    try { await A.sendEmailVerification(u, { url: site }); again.textContent = 'Sent'; again.disabled = true; } catch (e) { fail(e); }
+  });
+  $('main').replaceChildren(el('div', 'empty', '', el('h2', '', 'Confirm your email'),
+    el('p', '', `Open the link we sent to ${user}, then come back here. Check the spam folder too.`),
+    button('I have confirmed it', async () => {
+      try {
+        await u.reload();
+        if (!u.emailVerified) return void ($('error').textContent = 'Not confirmed yet. Open the link in the email first.');
+        await u.getIdToken(true); // the rules read this from the login token
+        location.reload();
+      } catch (e) { fail(e); }
+    }, 'main'), again));
+}
+
+// ---------- Live data ----------
+// ponytail: every event downloads its whole photo list; move photos to their own document if people keep many events.
+function watch(key, query) {
+  F.onSnapshot(query, { includeMetadataChanges: true }, s => {
+    // The rules can only answer for an event once the server has it.
+    for (const d of s.docs) if (!d.metadata.hasPendingWrites) onServer.add(d.id);
+    lists[key] = new Map(s.docs.map(d => [d.id, d.data()]));
+    if (!lists.mine || !lists.invited) return;
+    const all = new Set([...lists.mine.keys(), ...lists.invited.keys()]);
+    for (const [id, stop] of stopPicks) if (!all.has(id)) { stop(); stopPicks.delete(id); picks.delete(id); }
+    for (const id of all) if (!stopPicks.has(id) && onServer.has(id)) watchPicks(id);
+    // A client with one wedding goes straight to its photos.
+    if (!autoOpened && !eventId && !lists.mine.size && lists.invited.size === 1) eventId = [...lists.invited.keys()][0];
+    autoOpened = true;
+    readPhotos();
+    draw();
+  }, fail);
+}
+function watchPicks(id) {
+  stopPicks.set(id, F.onSnapshot(F.collection(db, 'events', id, 'picks'), { includeMetadataChanges: true }, s => {
+    const before = mine().done;
+    picks.set(id, Object.fromEntries(s.docs.map(d => {
+      const { ids = {}, done = null } = d.data({ serverTimestamps: 'estimate' });
+      return [d.id, { ids, done, pending: d.metadata.hasPendingWrites }];
+    })));
+    if (id === eventId || !eventId) refresh(!!before !== !!mine().done);
+  }, e => { stopPicks.delete(id); if (lists.mine.has(id) || lists.invited.has(id)) fail(e); }));
+}
+function readPhotos() {
+  const old = ids, e = event();
+  ids = e?.photos || {};
+  names = Object.keys(ids).sort();
+  for (const name of cards.keys()) if (old[name] !== ids[name]) { cards.delete(name); bigs.delete(name); }
+}
+function openEvent(id) {
+  eventId = id;
+  tab = '';
+  cards.clear();
+  bigs.clear();
+  $('error').textContent = '';
+  readPhotos();
+  draw();
+  scrollTo(0, 0);
+}
+$('home').onclick = () => openEvent('');
+
+// ---------- Drawing ----------
+function refresh(changedState) {
+  marks();
+  if (current && canPick()) setPick($('bigPick'), current);
+  if (current && changedState) show(current);
+  if (tab === 'all' && !changedState && $('main').querySelector('.grid')) drawPanels();
+  else draw();
+}
+
+function draw() {
+  const e = event(), ready = lists.mine && lists.invited;
+  $('home').hidden = !eventId;
+  $('title').textContent = e?.title || 'Photo Picks';
+  $('status').textContent = notice;
+  if (!ready) return void ($('main').textContent = 'Loading…');
+  if (!eventId) return drawHome();
+  if (!e) return void $('main').replaceChildren(el('div', 'empty', '', el('p', '', `This event is not shared with ${user}. Ask your photographer which email they used.`)));
+  if (!picks.has(eventId)) return void ($('main').textContent = 'Loading…');
+  tab ||= runs(e) || mine().done ? 'sel' : 'all';
+  const bar = el('div', 'bar');
+  if (canPick()) bar.append(chooseButton());
+  for (const [key, text] of [['all', 'All photos'], ['sel', runs(e) ? 'Final list' : 'Selected photos']])
+    bar.append(button(text, () => { tab = key; draw(); }, tab === key ? 'on' : ''));
+  $('main').replaceChildren(el('div', '', ''), bar, ...(tab === 'all' ? [all()] : selected(e)));
+  $('main').firstChild.id = 'panels';
+  drawPanels();
+  marks();
+}
+function all() {
+  shown = names;
+  return el('div', 'grid', '', ...names.map(card));
+}
+function selected(e) {
+  const by = groups(names, e.people.map(p => pickOf(eventId, p).ids));
+  shown = by.flatMap(g => g.names);
+  if (!shown.length) return [el('p', 'help', 'No photos selected yet. They appear here as soon as someone selects one.')];
+  return by.filter(g => g.names.length).map(({ count, names }) => {
+    const copy = button('Copy photo names', () => navigator.clipboard.writeText(names.join('\n')).then(() => { copy.textContent = 'Copied'; }, fail));
+    const title = e.people.length === 1 ? 'Selected' : count === e.people.length ? 'Selected by everyone' : `Selected by ${count} of ${e.people.length}`;
+    return el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${names.length})`), copy), el('div', 'grid', '', ...names.map(card)));
+  });
+}
+
+function drawHome() {
+  const tile = (id, e) => {
+    const done = e.people.filter(p => pickOf(id, p).done).length, my = pickOf(id, user);
+    const state = runs(e) ? (done === e.people.length ? 'All final selections received' : `${done} of ${e.people.length} sent their final selection`)
+      : my.done ? 'You sent your final selection' : `${chosen(e, user, id)} selected so far`;
+    const b = button('', () => openEvent(id), 'event');
+    b.append(el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), el('span', (runs(e) ? done === e.people.length : my.done) ? 'done' : '', state));
+    return b;
+  };
+  const tiles = map => el('div', 'events', '', ...[...map].sort((a, b) => a[1].title.localeCompare(b[1].title)).map(([id, e]) => tile(id, e)));
+  const invited = new Map([...lists.invited].filter(([, e]) => !runs(e)));
+  const make = button('New event', () => edit(), 'main');
+  $('main').replaceChildren(...(invited.size ? [el('div', 'head', '', el('h2', '', 'Photos to choose')), tiles(invited)] : []),
+    ...(lists.mine.size ? [el('div', 'head', '', el('h2', '', 'My events'), make), tiles(lists.mine)]
+      : [el('div', 'empty', '', el('h2', '', 'Create your first event'),
+          el('p', '', 'Add a wedding, link its Google Drive folder, and invite the people who will choose the photos.'), make,
+          ...(invited.size ? [] : [el('p', 'help', `Waiting for photos to choose? Ask your photographer to invite ${user}.`)]))]));
+}
+
+// The part above the photos: progress for the photographer, sending for a guest.
+function drawPanels() {
+  const e = event(), box = $('panels');
+  if (!e || !box) return;
+  const parts = [];
+  if (runs(e)) {
+    const done = e.people.filter(p => pickOf(eventId, p).done).length;
+    const head = el('div', 'head', '', el('h2', '', done === e.people.length ? 'Everyone has sent their final selection' : `${done} of ${e.people.length} final selections received`),
+      button('Edit people', () => edit(eventId)), button('Update photos', updatePhotos), button('Delete event', removeEvent));
+    parts.push(el('div', 'panel' + (done === e.people.length ? ' sent' : ''), '', head, ...e.people.map(p => {
+      const { done } = pickOf(eventId, p), n = chosen(e, p, eventId);
+      const state = el('span', done ? 'done' : '', done ? `Final: ${n} photos, ${day(done)}` : n ? `Choosing, ${n} so far` : 'Not started');
+      const act = done ? button('Let them change it', () => reopen(p)) : button('Send reminder', () => remind(e, p));
+      return el('div', 'person', '', el('div', '', '', el('b', '', nameOf(e, p)), el('small', '', nameOf(e, p) === p ? '' : p)), state, act);
+    })));
+  }
+  if (isGuest(e)) {
+    const my = mine(), n = chosen(e, user, eventId);
+    $('status').textContent = notice || `${n} of ${names.length} selected · ${my.pending ? 'Saving…' : 'Saved'}`;
+    if (my.done) parts.push(el('div', 'panel sent', '', el('h3', '', `Final selection sent: ${n} photos`), el('p', '', `Sent on ${day(my.done)}. To change it, ask ${e.ownerEmail} to reopen it.`)));
+    else if (n) parts.push(el('div', 'panel', '', el('div', 'head', '', el('div', '', '', el('h3', '', 'Finished choosing?'), el('p', 'help', 'Your photographer gets the final list. You cannot change it afterwards unless they reopen it.')), button(`Send final selection (${n})`, sendFinal, 'main'))));
+  }
+  box.replaceChildren(...parts);
+}
+
+function card(name) {
+  if (cards.has(name)) return cards.get(name);
+  const img = el('img'), open = button('', () => show(name), 'open');
+  img.alt = name;
+  img.loading = 'lazy';
+  open.append(img);
+  const c = el('article', 'card', '', open, el('div', 'info', '', el('div', 'name', name), el('div', 'marks'), button('', () => pick(name, !mine().ids[name]), 'pick')));
+  cards.set(name, c);
+  load(img, name, 480);
+  return c;
+}
+function setPick(b, name) {
+  const on = !!mine().ids[name];
+  b.textContent = on ? 'Selected ✓' : 'Select';
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', on);
+}
+function marks() {
+  const e = event();
+  if (!e) return;
+  for (const [name, c] of cards) {
+    c.querySelector('.marks').textContent = e.people.filter(p => p !== user && pickOf(eventId, p).ids[name]).map(p => nameOf(e, p)).join(', ');
+    c.classList.toggle('mine', !!mine().ids[name]);
+    const b = c.querySelector('.pick');
+    b.hidden = !canPick();
+    setPick(b, name);
+  }
+}
+
+// ---------- Choosing ----------
+const pickDoc = email => F.doc(db, 'events', eventId, 'picks', email);
+function pick(name, on) {
+  if (!canPick()) return;
+  remember(name);
+  $('error').textContent = '';
+  if (!!mine().ids[name] === on) return;
+  // Merges one photo at a time, so two phones or tabs never overwrite each other.
+  F.setDoc(pickDoc(user), { ids: { [name]: on ? true : F.deleteField() } }, { merge: true }).catch(fail);
+}
+function sendFinal() {
+  const e = event(), n = chosen(e, user, eventId);
+  if (!confirm(`Send these ${n} photos to your photographer as your final selection?`)) return;
+  F.updateDoc(pickDoc(user), { done: F.serverTimestamp() }).catch(fail);
+}
+function reopen(email) {
+  if (confirm(`Let ${nameOf(event(), email)} change their final selection? They will need to send it again.`)) F.updateDoc(pickDoc(email), { done: null }).catch(fail);
+}
+
+// Remembers the last photo on this device, so choosing can continue after a break.
+const place = () => `last:${user}:${eventId}`;
+function remember(name) {
+  if (!canPick()) return;
+  try { localStorage.setItem(place(), name); } catch { /* storage is off */ }
+  const b = document.querySelector('.choose');
+  if (b) b.textContent = 'Continue from ' + name;
+}
+function lastPhoto() {
+  let last;
+  try { last = localStorage.getItem(place()); } catch { /* storage is off */ }
+  return Object.hasOwn(ids, last ?? '') ? last : '';
+}
+function chooseButton() {
+  const last = lastPhoto();
+  return button(last ? 'Continue from ' + last : 'Start choosing', () => { shown = names; show(lastPhoto() || names[0]); }, 'main choose');
+}
+
+// ---------- Photos ----------
+// Shared folders are shown straight from Google Drive.
+// The second address is Google's image server: it often answers when the first one refuses.
+const sources = [(id, w) => `https://drive.google.com/thumbnail?id=${id}&sz=w${w}`, (id, w) => `https://lh3.googleusercontent.com/d/${id}=w${w}`];
+const photoError = () => { $('error').textContent = 'Some photos did not load from Google Drive. Reload the page to try again.'; };
+function load(img, name, width) {
+  const id = img.dataset.id = ids[name];
+  if (event().private) return void (width > 480 ? loadPrivate([img], true) : near.observe(img));
+  let tries = 0;
+  img.onerror = () => { // Drive sometimes refuses when many photos load at once
+    if (++tries > 5) return photoError();
+    setTimeout(() => { if (img.dataset.id === id) img.src = sources[tries % 2](encodeURIComponent(id), width); }, tries === 1 ? 0 : 750 * 2 ** tries);
+  };
+  img.src = sources[0](encodeURIComponent(id), width);
+}
+
+// Restricted folders come through drive-script, which asks the rules before it reads the folder.
+async function script(request) {
+  const url = emu ? 'http://localhost:9098' : driveScript;
+  // Sent as plain text on purpose: Apps Script cannot answer the check browsers make before sending JSON.
+  const res = await fetch(url, { method: 'POST', body: JSON.stringify({ ...request, token: await auth.currentUser.getIdToken() }) });
+  const data = await res.json();
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+const waiting = [];
+let running = 0;
+const near = new IntersectionObserver(entries => {
+  for (const e of entries) if (e.isIntersecting) { near.unobserve(e.target); waiting.push(e.target); }
+  pump();
+}, { rootMargin: '300px' });
+function pump() {
+  while (running < 3 && waiting.length) {
+    running++;
+    loadPrivate(waiting.splice(0, 8)).finally(() => { running--; pump(); });
+  }
+}
+async function loadPrivate(imgs, large = false) {
+  const from = eventId, wanted = imgs.map(img => img.dataset.id);
+  for (let tries = 0; ; tries++) {
+    let photos = {}, problem;
+    try { ({ photos } = await script({ action: 'photos', event: from, ids: wanted, large })); } catch (e) { problem = e; }
+    if (eventId !== from) return;
+    imgs.forEach((img, i) => { if (photos[wanted[i]] && img.dataset.id === wanted[i]) img.src = photos[wanted[i]]; });
+    if (wanted.every(id => photos[id])) return;
+    if (tries === 2) return problem ? fail(problem) : photoError();
+    await new Promise(r => setTimeout(r, 1500 * 2 ** tries));
+  }
+}
+
+// ---------- Large photo ----------
+let turn = 0;
+function rotate(quarter) {
+  turn = quarter;
+  $('big').style.rotate = turn * 90 + 'deg';
+  $('big').classList.toggle('side', turn % 2 === 1);
+}
+// Large photos load apart from the page. The next one is fetched early, so moving on feels instant.
+function big(name) {
+  if (!bigs.has(name)) { const img = new Image(); bigs.set(name, img); load(img, name, 1600); }
+  return bigs.get(name);
+}
+function show(name) {
+  rotate(0);
+  if (!$('viewer').open) { order = [...shown]; $('viewer').showModal(); }
+  current = name;
+  const i = order.indexOf(name);
+  $('bigName').textContent = `${name} (${i + 1} of ${order.length})`;
+  $('prev').disabled = i <= 0;
+  $('next').disabled = i >= order.length - 1;
+  $('bigPick').hidden = $('hint').hidden = !canPick();
+  setPick($('bigPick'), name);
+  $('big').alt = name;
+  remember(name);
+  const next = order[i + 1], small = cards.get(name)?.querySelector('img'), full = big(name);
+  for (const n of bigs.keys()) if (![name, next, order[i - 1]].includes(n)) bigs.delete(n);
+  const ready = () => {
+    if (current !== name) return;
+    $('big').src = full.src;
+    if (next) big(next);
+  };
+  if (full.naturalWidth) return ready();
+  if (small?.naturalWidth) $('big').src = small.src; // the small photo, until the large one is here
+  else $('big').removeAttribute('src');
+  full.addEventListener('load', ready, { once: true });
+}
+const step = d => { const n = order[order.indexOf(current) + d]; if (n) show(n); };
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('turn').onclick = () => rotate((turn + 3) % 4);
+$('bigPick').onclick = () => pick(current, !mine().ids[current]);
+$('close').onclick = () => $('viewer').close();
+$('viewer').onclose = () => {
+  const c = cards.get(current);
+  current = null;
+  endDrag();
+  if (c?.isConnected) c.scrollIntoView({ block: 'center' }); // back in the list at the same photo
+};
+$('viewer').onkeydown = e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); };
+
+// Swiping. For people who select: right selects, left leaves it out, and both move on. Otherwise it only moves.
+const SWIPE = 70; // pixels
+let touch, badgeTimer;
+function badge(text, good, strength = 1) {
+  clearTimeout(badgeTimer);
+  $('badge').textContent = text;
+  $('badge').className = good ? 'good' : '';
+  $('badge').style.opacity = strength;
+}
+function drag(x) { $('big').style.translate = x ? `calc(-50% + ${x}px) -50%` : ''; }
+function endDrag() { touch = null; drag(0); $('badge').style.opacity = 0; }
+$('stage').addEventListener('touchstart', e => {
+  endDrag();
+  if (e.touches.length === 1 && !(visualViewport?.scale > 1.01)) touch = e.touches[0]; // two fingers zoom
+}, { passive: true });
+$('stage').addEventListener('touchmove', e => {
+  if (!touch) return;
+  const x = e.touches[0].clientX - touch.clientX, y = e.touches[0].clientY - touch.clientY;
+  if (Math.abs(x) < 2 * Math.abs(y)) return;
+  drag(x);
+  if (canPick()) badge(x > 0 ? 'Select' : mine().ids[current] ? 'Remove' : 'Skip', x > 0, Math.min(1, Math.abs(x) / SWIPE));
+}, { passive: true });
+$('stage').addEventListener('touchcancel', endDrag);
+$('stage').addEventListener('touchend', e => {
+  if (!touch) return;
+  const x = e.changedTouches[0].clientX - touch.clientX, y = e.changedTouches[0].clientY - touch.clientY;
+  endDrag();
+  if (Math.abs(x) < SWIPE || Math.abs(x) < 2 * Math.abs(y)) return;
+  if (!canPick()) return step(x < 0 ? 1 : -1);
+  const had = !!mine().ids[current], last = current === order.at(-1);
+  pick(current, x > 0);
+  badge((x > 0 ? 'Selected' : had ? 'Removed' : 'Skipped') + (last ? '. That was the last photo' : ''), x > 0);
+  badgeTimer = setTimeout(() => { $('badge').style.opacity = 0; }, last ? 2500 : 700);
+  step(1);
+}, { passive: true });
+
+// ---------- Running an event ----------
+const folderId = link => link.match(/^https:\/\/drive\.google\.com\/.*folders\/([\w-]{10,})/)?.[1];
+// Selections are saved by name, so a photo listed before keeps the name it had.
+function byName(files, old = {}) {
+  const photos = {}, known = new Map(Object.entries(old).map(([label, id]) => [id, label]));
+  const kept = files.filter(({ id, name }) => known.get(id)?.startsWith(name));
+  const keptIds = new Set(kept.map(f => f.id));
+  for (const { id } of kept) photos[known.get(id)] = id;
+  for (const { id, name } of files) {
+    if (keptIds.has(id)) continue;
+    let label = name;
+    for (let n = 2; Object.hasOwn(photos, label); n++) label = `${name} (${n})`; // Drive allows repeated names
+    photos[label] = id;
+  }
+  return photos;
+}
+// Lists a folder that is shared by link. The key cannot read private Drive files.
+async function sharedFiles(folder) {
+  const files = [];
+  let page = '';
+  do {
+    const query = new URLSearchParams({ key: firebaseConfig.apiKey, pageSize: 1000, orderBy: 'name', pageToken: page,
+      q: `'${folder}' in parents and mimeType contains 'image/' and trashed = false`,
+      fields: 'nextPageToken,files(id,name)', supportsAllDrives: true, includeItemsFromAllDrives: true });
+    const res = await fetch('https://www.googleapis.com/drive/v3/files?' + query);
+    const data = await res.json();
+    if (res.status === 404) break;
+    if (!res.ok) throw new Error(data.error?.message || 'Google Drive did not answer');
+    files.push(...data.files);
+    page = data.nextPageToken || '';
+  } while (page);
+  return files;
+}
+// A restricted folder works only for the owner of the Drive behind drive-script; for anyone else the script refuses.
+async function readFolder(folder) {
+  const files = await sharedFiles(folder);
+  if (files.length) return { files, private: false };
+  try { return { files: (await script({ action: 'scan', folder })).files, private: true }; } catch { return { files: [] }; }
+}
+
+async function updatePhotos(ev) {
+  const e = event(), id = eventId, b = ev.target;
+  $('error').textContent = '';
+  b.disabled = true;
+  b.textContent = 'Updating…';
+  try {
+    const files = e.private ? (await script({ action: 'scan', folder: e.folder })).files : await sharedFiles(e.folder);
+    if (!files.length) throw new Error('no photos found in the folder, so nothing was changed');
+    await F.updateDoc(F.doc(db, 'events', id), { photos: byName(files, e.photos) });
+    say(`${files.length} photos loaded`);
+  } catch (e) { fail(e); }
+  b.disabled = false;
+  b.textContent = 'Update photos';
+}
+async function removeEvent() {
+  const id = eventId;
+  if (!confirm(`Delete "${event().title}"? Everyone loses access and the selections are gone. Photos in Google Drive are not touched.`)) return;
+  try { openEvent(''); await F.deleteDoc(F.doc(db, 'events', id)); } catch (e) { fail(e); }
+}
+
+// Makes the login with a password nobody knows; the emailed link lets only the inbox owner set a real one.
+async function invite(email) {
+  const temp = initializeApp(app.options, 'invite'); // a second app, so the photographer stays signed in
+  try {
+    const tempAuth = A.initializeAuth(temp, { persistence: A.inMemoryPersistence });
+    if (emu) A.connectAuthEmulator(tempAuth, 'http://localhost:9099', { disableWarnings: true });
+    await A.createUserWithEmailAndPassword(tempAuth, email, crypto.randomUUID() + 'Aa1!');
+  } catch (e) {
+    if (e.code !== 'auth/email-already-in-use') throw e;
+  } finally { await deleteApp(temp); }
+  await sendPasswordLink(email);
+}
+// The photographer's own chat or mail app says it better than an automatic email.
+async function remind(e, email) {
+  const text = `Hello ${e.labels[email] || ''}, please choose your photos for ${e.title}: ${site}?e=${eventId}\nSign in with ${email}. First time? Continue with Google, or press "Get a password link".`;
+  try {
+    if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ text });
+    else { await navigator.clipboard.writeText(text); say('Message copied. Paste it in WhatsApp or email.'); }
+  } catch (err) { if (err.name !== 'AbortError') fail(err); }
+}
+
+let editing = '';
+const MAX = 10; // the same limit is in firestore.rules
+function rows(n) {
+  const box = $('people');
+  while (box.children.length > n) box.lastChild.remove();
+  while (box.children.length < n) {
+    const i = box.children.length + 1;
+    const name = Object.assign(el('input'), { placeholder: 'Name, such as Bride', maxLength: 60, ariaLabel: `Name of person ${i}` });
+    const email = Object.assign(el('input'), { type: 'email', required: true, placeholder: 'Email', ariaLabel: `Email of person ${i}` });
+    box.append(el('fieldset', '', '', el('legend', '', `Person ${i}`), name, email));
+  }
+  $('count').value = n;
+  $('fewer').disabled = n <= 1;
+  $('more').disabled = n >= MAX;
+}
+$('fewer').onclick = () => rows($('people').children.length - 1);
+$('more').onclick = () => rows($('people').children.length + 1);
+$('cancel').onclick = () => $('editor').close();
+function edit(id = '') {
+  editing = id;
+  const e = id && event();
+  $('event').reset();
+  $('eventError').textContent = '';
+  $('people').replaceChildren();
+  $('editorTitle').textContent = e ? 'Edit event' : 'New event';
+  $('save').textContent = e ? 'Save and invite new people' : 'Create and invite';
+  $('folderPart').hidden = !!e;
+  $('folder').required = !e;
+  $('eventName').value = e ? e.title : '';
+  rows(e ? e.people.length : 2);
+  if (e) e.people.forEach((p, i) => { const [name, email] = $('people').children[i].querySelectorAll('input'); name.value = e.labels[p] || ''; email.value = p; });
+  $('editor').showModal();
+}
+$('event').onsubmit = async ev => {
+  ev.preventDefault();
+  const wrong = text => { $('eventError').textContent = text; }, e = editing ? lists.mine.get(editing) : null;
+  wrong('');
+  const typed = [...$('people').children].map(row => [...row.querySelectorAll('input')].map(i => i.value.trim()));
+  const people = typed.map(([, email]) => email.toLowerCase()), title = $('eventName').value.trim();
+  const labels = Object.fromEntries(typed.flatMap(([name], i) => name ? [[people[i], name]] : []));
+  if (new Set(people).size < people.length) return wrong('Two people have the same email.');
+  if (people.some(p => p.includes('/'))) return wrong('An email has a character that is not allowed.');
+  if (e && e.people.some(p => !people.includes(p)) && !confirm('People you removed lose access. Continue?')) return;
+  const folder = e ? e.folder : folderId($('folder').value);
+  if (!folder) return wrong('That is not a Google Drive folder link.');
+  const label = $('save').textContent;
+  $('save').disabled = true;
+  $('save').textContent = 'Working…';
+  try {
+    let id = editing;
+    if (e) await F.updateDoc(F.doc(db, 'events', id), { title, people, labels });
+    else {
+      const found = await readFolder(folder);
+      if (!found.files.length) throw { say: 'No photos found. Share the folder as "Anyone with the link" and check that the photos are directly inside it.' };
+      id = (await F.addDoc(F.collection(db, 'events'), { owner: uid, ownerEmail: user, title, folder, private: found.private, photos: byName(found.files), people, labels })).id;
+    }
+    const failed = [];
+    for (const p of people) if (p !== user && !e?.people.includes(p)) try { await invite(p); } catch (err) { console.error(err); failed.push(p); }
+    $('editor').close();
+    openEvent(id);
+    if (failed.length) $('error').textContent = `The event is saved, but the email to ${failed.join(', ')} was not sent. Use Send reminder to message them yourself.`;
+    else if (!e) say('Event created. Invitations sent.');
+  } catch (err) { wrong(err.say || explain(err)); }
+  $('save').disabled = false;
+  $('save').textContent = label;
+};
+
+// ---------- Leaving ----------
+const saving = () => [...picks.values()].some(p => p[user]?.pending);
+addEventListener('beforeunload', e => { if (saving()) e.preventDefault(); });
+$('out').onclick = async () => {
+  if (saving()) return void ($('error').textContent = 'Still saving. Wait until it finishes, then sign out.');
+  try {
+    leaving = true;
+    for (const key of Object.keys(localStorage)) if (key.startsWith('last:')) localStorage.removeItem(key);
+    $('main').replaceChildren();
+    await A.signOut(auth);
+    await F.terminate(db);
+    // Remove the photo list and selections from this device. Another open tab can block this, so do not wait forever.
+    await Promise.race([F.clearIndexedDbPersistence(db), new Promise(r => setTimeout(r, 3000))]);
+  } catch (e) { console.error(e); }
+  location.reload();
+};

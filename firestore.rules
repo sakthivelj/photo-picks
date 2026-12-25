@@ -1,7 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
-    // Only these three logins exist for the app. Any other account gets nothing.
+    // The family album is for these three logins. Any other account gets only an album the owner gave it.
     function isUser(who) {
       return request.auth != null
         && request.auth.token.email == who;
@@ -25,6 +25,24 @@ service cloud.firestore {
       allow create, update: if ((who == 'sister' && sister()) || (who == 'brother' && brother()))
         && request.resource.data.keys().hasOnly(['ids'])
         && request.resource.data.ids is map;
+    }
+    // One private album per invited email. The email must be verified: anyone can type someone else's.
+    match /albums/{email} {
+      function mine() {
+        return request.auth != null
+          && request.auth.token.email_verified == true
+          && request.auth.token.email == email;
+      }
+      allow get: if owner() || mine();
+      allow list, create, update, delete: if owner();
+      // Selections are kept per folder, so a new folder starts empty and an old one comes back.
+      match /picks/{folder} {
+        allow read: if owner() || mine();
+        allow create, update: if mine()
+          && get(/databases/$(db)/documents/albums/$(email)).data.folder == folder
+          && request.resource.data.keys().hasOnly(['ids'])
+          && request.resource.data.ids is map;
+      }
     }
   }
 }

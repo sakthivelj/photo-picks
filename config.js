@@ -5,3 +5,5 @@ export const firebaseConfig = {
   projectId: 'photo-picks-026f29',
   appId: '1:802957776009:web:000b3fdd301855c45ea258',
 };
+// Web app URL of drive-script/Code.gs (ends in /exec). Private albums need it.
+export const driveScript = '';

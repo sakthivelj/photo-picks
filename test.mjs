@@ -2,6 +2,7 @@
 //   firebase emulators:exec --project demo-wedding "node test.mjs"
 import assert from 'node:assert';
 import { groups } from './groups.js';
+import { fakeDrive } from './drive-script/fake.mjs';
 
 assert.deepEqual(groups(['a', 'b', 'c', 'd'], { a: 1, b: 1 }, { a: 1, c: 1 }), { both: ['a'], sister: ['b'], brother: ['c'] });
 
@@ -36,4 +37,43 @@ for (const t of [null, stranger, brother, owner]) assert.equal(await call(t, 'PA
 for (const t of [null, stranger]) assert.equal(await call(t, 'GET', 'picks/sister'), 403);
 assert.equal(await call(sister, 'DELETE', 'picks/sister'), 403);
 assert.equal(await call(sister, 'PATCH', 'picks/sister', { x: { stringValue: 'x' } }), 403);
+
+// Private albums: only the invited, confirmed email gets in, and only to its own folder.
+const auth = async (action, body) => (await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:' + action + '?key=demo', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+async function confirmed(email) { // what a person does with the emailed password link
+  await auth('sendOobCode', { requestType: 'PASSWORD_RESET', email });
+  const { oobCodes } = await (await fetch('http://127.0.0.1:9099/emulator/v1/projects/demo-wedding/oobCodes')).json();
+  await auth('resetPassword', { oobCode: oobCodes.findLast(c => c.email === email).oobCode, newPassword: 'test-only-456' });
+  return (await auth('signInWithPassword', { email, password: 'test-only-456', returnSecureToken: true })).idToken;
+}
+const [annEarly] = await Promise.all(['ann@test.example', 'bob@test.example'].map(login));
+const [ann, bob] = [await confirmed('ann@test.example'), await confirmed('bob@test.example')];
+const album = folder => ({ folder: { stringValue: folder }, photos: { mapValue: { fields: {} } } });
+const A = 'albums/ann@test.example', B = 'albums/bob@test.example';
+assert.equal(await call(owner, 'PATCH', A, album('folder-ann-1')), 200);
+assert.equal(await call(owner, 'PATCH', B, album('folder-bob-1')), 200);
+assert.equal(await call(owner, 'GET', 'albums'), 200);
+assert.equal(await call(ann, 'GET', A), 200);
+for (const t of [annEarly, bob, sister, brother, stranger, null]) assert.equal(await call(t, 'GET', A), 403);
+for (const t of [ann, sister, stranger, null]) assert.equal(await call(t, 'PATCH', A, album('folder-bob-1')), 403);
+assert.equal(await call(ann, 'GET', 'albums'), 403);
+assert.equal(await call(ann, 'GET', 'meta/list'), 403);
+assert.equal(await call(ann, 'PATCH', A + '/picks/folder-ann-1', ids), 200);
+assert.equal(await call(owner, 'GET', A + '/picks/folder-ann-1'), 200);
+assert.equal(await call(ann, 'PATCH', A + '/picks/folder-bob-1', ids), 403);
+for (const t of [annEarly, bob, owner, stranger, null]) assert.equal(await call(t, 'PATCH', A + '/picks/folder-ann-1', ids), 403);
+
+// The Drive script gives out a photo only from the caller's own folder.
+const drive = fakeDrive({ 'folder-ann-1': { 'photo-ann-1': 'a.jpg' }, 'folder-bob-1': { 'photo-bob-1': 'b.jpg' } }, Buffer.from('image'));
+const photos = (token, who, id) => drive({ action: 'photos', album: who, ids: [id], token });
+assert.ok((await photos(ann, 'ann@test.example', 'photo-ann-1')).photos['photo-ann-1']);
+assert.ok((await photos(owner, 'ann@test.example', 'photo-ann-1')).photos['photo-ann-1']);
+assert.deepEqual((await photos(ann, 'ann@test.example', 'photo-bob-1')).photos, {});
+for (const [t, who] of [[ann, 'bob@test.example'], [annEarly, 'ann@test.example'], [stranger, 'ann@test.example']]) assert.ok((await photos(t, who, 'photo-ann-1')).error);
+assert.equal((await drive({ action: 'scan', folder: 'folder-ann-1', token: owner })).files.length, 1);
+for (const t of [ann, sister, stranger, 'x'.repeat(30)]) assert.ok((await drive({ action: 'scan', folder: 'folder-ann-1', token: t })).error);
+assert.equal(await call(owner, 'DELETE', A), 200);
+assert.equal(await call(ann, 'PATCH', A + '/picks/folder-ann-1', ids), 403);
+assert.ok((await photos(ann, 'ann@test.example', 'photo-ann-1')).error, 'removed access must stop photos');
 console.log('All privacy checks passed');

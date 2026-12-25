@@ -18,14 +18,15 @@
   button.on, .main { background:var(--pick); border-color:var(--pick); color:#fff; font-weight:600; }
   h1 { font-size:1.4rem; margin:0; } h2 { font-size:1.15rem; margin:0; }
   #login { max-width:340px; margin:14vh auto 0; padding:0 20px; display:grid; gap:14px; }
-  #source { max-width:520px; padding:16px; display:grid; gap:14px; }
-  #source p { margin:0; color:var(--soft); }
+  #source, #invite { max-width:520px; padding:16px; display:grid; gap:14px; }
+  #source p, #invite p { margin:0; color:var(--soft); }
   #login p { margin:10px 0 0; color:var(--soft); }
-  #login label, #source label { display:grid; gap:4px; }
-  #login input, #source input { height:48px; padding:0 12px; border:1px solid var(--soft); border-radius:8px; background:var(--paper); color:var(--ink); }
+  #login label, #source label, #invite label { display:grid; gap:4px; }
+  #login input, #source input, #invite input { height:48px; padding:0 12px; border:1px solid var(--soft); border-radius:8px; background:var(--paper); color:var(--ink); }
   #login .check { display:flex; align-items:center; gap:10px; }
   #login .check input { width:22px; height:22px; }
   header { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px; background:var(--bg); border-bottom:1px solid var(--line); }
+  #album { min-height:44px; max-width:100%; padding:0 10px; border:1px solid var(--line); border-radius:8px; background:var(--paper); color:var(--ink); font:inherit; }
   #status { margin-left:auto; color:var(--soft); }
   #who { color:var(--soft); overflow-wrap:anywhere; }
   #error { color:var(--bad); margin:0; padding:0 16px; } #error:not(:empty) { padding:10px 16px; }
@@ -58,11 +59,15 @@
   <label>Password <input id="pass" type="password" autocomplete="current-password" required></label>
   <label class="check"><input id="peek" type="checkbox"> Show password</label>
   <button>Sign in</button>
+  <button type="button" id="reset">Set or reset password</button>
 </form>
 <header id="top" hidden>
-  <button id="tabAll" hidden>All photos</button>
+  <select id="album" aria-label="Album" hidden></select>
+  <button id="tabAll">All photos</button>
   <button id="tabSel">Selected photos</button>
   <button id="add" hidden>Change Drive link</button>
+  <button id="inviteBtn" hidden>Invite user</button>
+  <button id="revoke" hidden>Remove access</button>
   <span id="status" role="status"></span>
   <span id="who"></span>
   <button id="out">Sign out</button>
@@ -70,8 +75,15 @@
 <p id="error" role="alert"></p>
 <form id="source" hidden>
   <label>Google Drive folder link <input id="link" type="url" required placeholder="https://drive.google.com/drive/folders/…"></label>
-  <p>Share the folder as "Anyone with the link". Press Update photos again whenever you add photos to it.</p>
+  <p id="shareHelp">Share the folder as "Anyone with the link".</p>
+  <p>Press Update photos again whenever you add photos to it.</p>
   <button class="main" id="update">Update photos</button>
+</form>
+<form id="invite" hidden>
+  <label>User's email <input id="email" type="email" required></label>
+  <label>Google Drive folder link for this user <input id="inviteLink" type="url" required placeholder="https://drive.google.com/drive/folders/…"></label>
+  <p>Keep the folder Restricted. This user sees only this folder, and gets an email to set a password. Invite the same email again to change the folder or resend the email.</p>
+  <button class="main" id="send">Send invitation</button>
 </form>
 <main id="main"></main>
 <dialog id="viewer" aria-label="Photo">
@@ -87,10 +99,10 @@
 </dialog>
 
 <script type="module">
-import { firebaseConfig } from './config.js';
+import { firebaseConfig, driveScript } from './config.js';
 import { groups } from './groups.js';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
-const { initializeApp } = await import(sdk + 'firebase-app.js');
+const { initializeApp, deleteApp } = await import(sdk + 'firebase-app.js');
 const A = await import(sdk + 'firebase-auth.js');
 const F = await import(sdk + 'firebase-firestore.js');
 
@@ -107,10 +119,11 @@ if (emu) {
 
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text || '' });
-const PEOPLE = { sister: 'Sister', brother: 'Brother-in-law' };
-const picks = { sister: {}, brother: {} };
-const loaded = {}, pending = {}, cards = new Map();
-let user, me, list = {}, ids = {}, names = [], tab = 'all', shown = [], current, leaving = false;
+const FAMILY = { sister: 'Sister', brother: 'Brother-in-law' };
+const cards = new Map();
+// album is an invited user's email, or '' for the family album. people are those who select in it.
+let album = '', people = FAMILY, picks = {}, loaded = {}, pending = {};
+let user, me, list = {}, ids = {}, names = [], tab, shown = [], current, leaving = false;
 
 const fail = e => {
   console.error(e);
@@ -132,6 +145,16 @@ $('google').onclick = async () => {
     else fail(e);
   }
 };
+$('reset').onclick = async () => {
+  $('error').textContent = '';
+  const email = $('user').value.trim().toLowerCase();
+  if (!email.includes('@')) return void ($('error').textContent = 'Type your email first, then press Set or reset password.');
+  try {
+    await sendPasswordLink(email);
+    $('error').textContent = 'If this email was invited, a password link is on its way. Check your inbox and spam folder.';
+  } catch (e) { fail(e.code === 'auth/network-request-failed' ? { code: 'unavailable' } : e); }
+};
+const sendPasswordLink = email => A.sendPasswordResetEmail(auth, email, { url: location.origin + location.pathname });
 $('peek').onchange = () => { $('pass').type = $('peek').checked ? 'text' : 'password'; };
 $('login').onsubmit = async ev => {
   ev.preventDefault();
@@ -156,47 +179,125 @@ async function findRole() {
   const roles = ['owner', 'sister', 'brother'];
   const tries = await Promise.allSettled(roles.map(r => F.getDocFromServer(F.doc(db, 'role', r))));
   const i = tries.findIndex(t => t.status === 'fulfilled');
-  if (i < 0) throw (tries.find(t => t.reason.code !== 'permission-denied') || tries[0]).reason;
-  return roles[i];
+  if (i >= 0) return roles[i];
+  const other = tries.find(t => t.reason.code !== 'permission-denied');
+  if (other) throw other.reason;
+  await F.getDocFromServer(F.doc(db, 'albums', user)); // an invited user; the rules refuse unverified emails
+  return user;
 }
 
 A.onAuthStateChanged(auth, async u => {
   $('login').hidden = !!u;
   $('top').hidden = !u;
   if (!u) { if (user && !leaving) location.reload(); return; } // signed out in another tab
+  if (user) return location.reload(); // someone else signed in from another tab
   user = u.email;
   $('who').textContent = 'Signed in as ' + user.replace('@wedding.example', '');
   $('main').textContent = 'Loading…';
-  try { me = await findRole(); } catch (e) { $('main').textContent = ''; return fail(e); }
-  if (!PEOPLE[me]) tab = 'sel';
-  $('tabAll').hidden = !PEOPLE[me];
-  $('add').hidden = me !== 'owner';
-  F.onSnapshot(F.doc(db, 'meta', 'list'), s => {
+  try { me = await findRole(); } catch (e) { $('main').textContent = ''; return fail(e.code === 'permission-denied' && !u.emailVerified ? { message: 'this email is not confirmed. Sign out and press Set or reset password' } : e); }
+  const owner = me === 'owner';
+  tab ??= owner ? 'sel' : 'all'; // a tab pressed while loading wins
+  for (const id of ['add', 'album', 'inviteBtn']) $(id).hidden = !owner;
+  if (owner) F.onSnapshot(F.collection(db, 'albums'), s => {
+    $('album').replaceChildren(new Option('Family album', ''), ...s.docs.map(d => new Option(d.id, d.id)));
+    $('album').value = album;
+  }, fail);
+  openAlbum(me in FAMILY || owner ? '' : me);
+});
+
+let stopList, stopPicks = [];
+const listDoc = () => album ? F.doc(db, 'albums', album) : F.doc(db, 'meta', 'list');
+const picksDoc = who => album ? F.doc(db, 'albums', album, 'picks', list.folder) : F.doc(db, 'picks', who);
+
+function openAlbum(email) {
+  stopList?.();
+  album = email;
+  people = email ? { [email]: email } : FAMILY;
+  list = {}; ids = {}; names = []; loaded = {};
+  cards.clear();
+  $('viewer').close();
+  $('source').hidden = $('invite').hidden = true;
+  $('revoke').hidden = me !== 'owner' || !album;
+  $('album').value = album;
+  $('status').textContent = '';
+  watchPicks();
+  draw();
+  stopList = F.onSnapshot(listDoc(), s => {
+    const old = ids, folder = list.folder;
     list = s.data() || {};
     ids = list.photos || {};
     names = Object.keys(ids).sort();
+    for (const name of cards.keys()) if (old[name] !== ids[name]) cards.delete(name);
     loaded.list = true;
+    if (album && list.folder !== folder) watchPicks(); // selections belong to one folder
     refresh();
     draw();
   }, fail);
-  for (const who in PEOPLE)
-    F.onSnapshot(F.doc(db, 'picks', who), { includeMetadataChanges: true }, s => {
+}
+
+function watchPicks() {
+  stopPicks.forEach(stop => stop());
+  stopPicks = [];
+  picks = {}; pending = {};
+  for (const who in people) { picks[who] = {}; loaded[who] = false; }
+  if (album && !list.folder) return;
+  for (const who in people)
+    stopPicks.push(F.onSnapshot(picksDoc(who), { includeMetadataChanges: true }, s => {
       picks[who] = s.data()?.ids || {};
       pending[who] = s.metadata.hasPendingWrites;
       loaded[who] = true;
       refresh();
-    }, fail);
-});
+    }, fail));
+}
 
-// Photos stay in Google Drive. This works while the Drive folder is shared by link.
-const drive = (name, width) => `https://drive.google.com/thumbnail?id=${encodeURIComponent(ids[name])}&sz=w${width}`;
-function load(img, src, tries = 0) {
+// Family photos come straight from Google Drive while that folder is shared by link.
+// The second address is Google's image server: it often answers when the first one refuses.
+const sources = [(id, w) => `https://drive.google.com/thumbnail?id=${id}&sz=w${w}`, (id, w) => `https://lh3.googleusercontent.com/d/${id}=w${w}`];
+const photoError = () => { $('error').textContent = 'Some photos did not load from Google Drive. Reload the page to try again.'; };
+function load(img, name, width) {
+  const id = img.dataset.id = ids[name];
+  if (album) return void (width > 480 ? loadPrivate([img], true) : near.observe(img));
+  let tries = 0;
   img.onerror = () => { // Drive sometimes refuses when many photos load at once
-    if (tries < 4) setTimeout(() => { if (img.dataset.src === src) load(img, src, tries + 1); }, 1500 * 2 ** tries);
-    else $('error').textContent = 'Some photos did not load from Google Drive. Reload the page to try again.';
+    if (++tries > 5) return photoError();
+    setTimeout(() => { if (img.dataset.id === id) img.src = sources[tries % 2](encodeURIComponent(id), width); }, tries === 1 ? 0 : 750 * 2 ** tries);
   };
-  img.dataset.src = src;
-  img.src = tries ? src + '&retry=' + tries : src;
+  img.src = sources[0](encodeURIComponent(id), width);
+}
+
+// Private photos come through drive-script, which asks the rules before it reads the folder.
+async function script(request) {
+  const url = emu ? 'http://localhost:9098' : driveScript;
+  if (!url) throw new Error('private albums are not set up yet (driveScript in config.js is empty)');
+  // Sent as plain text on purpose: Apps Script cannot answer the check browsers make before sending JSON.
+  const res = await fetch(url, { method: 'POST', body: JSON.stringify({ ...request, token: await auth.currentUser.getIdToken() }) });
+  const data = await res.json();
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+const waiting = [];
+let running = 0;
+const near = new IntersectionObserver(entries => {
+  for (const e of entries) if (e.isIntersecting) { near.unobserve(e.target); waiting.push(e.target); }
+  pump();
+}, { rootMargin: '300px' });
+async function pump() {
+  while (running < 3 && waiting.length) {
+    running++;
+    loadPrivate(waiting.splice(0, 8)).finally(() => { running--; pump(); });
+  }
+}
+async function loadPrivate(imgs, large = false) {
+  const from = album, wanted = imgs.map(img => img.dataset.id);
+  for (let tries = 0; ; tries++) {
+    let photos = {}, problem;
+    try { ({ photos } = await script({ action: 'photos', album: from, ids: wanted, large })); } catch (e) { problem = e; }
+    if (album !== from) return;
+    imgs.forEach((img, i) => { if (photos[wanted[i]] && img.dataset.id === wanted[i]) img.src = photos[wanted[i]]; });
+    if (wanted.every(id => photos[id])) return;
+    if (tries === 2) return problem ? fail(problem) : photoError();
+    await new Promise(r => setTimeout(r, 1500 * 2 ** tries));
+  }
 }
 
 function card(name) {
@@ -207,14 +308,14 @@ function card(name) {
   open.append(img);
   open.onclick = () => show(name);
   info.append(el('div', 'name', name), el('div', 'marks'));
-  if (PEOPLE[me]) {
+  if (people[me]) {
     const b = el('button', 'pick');
     b.onclick = () => toggle(name);
     info.append(b);
   }
   c.append(open, info);
   cards.set(name, c);
-  load(img, drive(name, 480));
+  load(img, name, 480);
   return c;
 }
 
@@ -228,12 +329,12 @@ function setPick(b, name) {
 function toggle(name) {
   $('error').textContent = '';
   // Merges one photo at a time, so two phones or tabs never overwrite each other.
-  F.setDoc(F.doc(db, 'picks', me), { ids: { [name]: picks[me][name] ? F.deleteField() : true } }, { merge: true }).catch(fail);
+  F.setDoc(picksDoc(me), { ids: { [name]: picks[me][name] ? F.deleteField() : true } }, { merge: true }).catch(fail);
 }
 
 function marks() {
   for (const [name, c] of cards) {
-    c.querySelector('.marks').textContent = Object.keys(PEOPLE).filter(w => picks[w][name]).map(w => PEOPLE[w]).join(' + ');
+    c.querySelector('.marks').textContent = album ? (me === 'owner' && picks[album][name] ? 'Selected' : '') : Object.keys(people).filter(w => picks[w][name]).map(w => people[w]).join(' + ');
     c.classList.toggle('mine', !!picks[me]?.[name]);
     const b = c.querySelector('.pick');
     if (b) setPick(b, name);
@@ -242,26 +343,29 @@ function marks() {
 
 function refresh() {
   marks();
-  if (current && PEOPLE[me]) setPick($('bigPick'), current);
-  $('status').textContent = PEOPLE[me]
-    ? `${names.filter(n => picks[me][n]).length} selected · ${pending[me] ? 'Saving…' : 'Saved'}` : '';
+  if (current && people[me]) setPick($('bigPick'), current);
+  if (people[me]) $('status').textContent = `${names.filter(n => picks[me][n]).length} selected · ${pending[me] ? 'Saving…' : 'Saved'}`;
   if (tab === 'sel' || !cards.size) draw(); // !cards.size: the list may arrive before the selections
 }
 
 function draw() {
   $('tabAll').classList.toggle('on', tab === 'all');
   $('tabSel').classList.toggle('on', tab === 'sel');
-  if (!loaded.list || !loaded.sister || !loaded.brother) return void ($('main').textContent = 'Loading…');
+  if (!loaded.list) return void ($('main').textContent = 'Loading…');
+  if (album && !list.folder) return void ($('main').textContent = 'No album is shared with this login.');
   if (!names.length) return void ($('main').textContent = me === 'owner' ? 'No photos yet. Press Change Drive link to add them.' : 'The photos are not ready yet. They will appear here by themselves.');
+  if (!Object.keys(people).every(who => loaded[who])) return void ($('main').textContent = 'Loading…');
   if (tab === 'all') {
     shown = names;
     const g = el('div', 'grid');
     g.append(...names.map(card));
     $('main').replaceChildren(g);
   } else {
-    const g = groups(names, picks.sister, picks.brother);
-    shown = [...g.both, ...g.sister, ...g.brother];
-    $('main').replaceChildren(...[['Both selected', g.both], ['Only sister', g.sister], ['Only brother-in-law', g.brother]].map(([title, list]) => {
+    const g = album ? null : groups(names, picks.sister, picks.brother);
+    const sections = album ? [['Selected', names.filter(n => picks[album][n])]]
+      : [['Both selected', g.both], ['Only sister', g.sister], ['Only brother-in-law', g.brother]];
+    shown = sections.flatMap(([, list]) => list);
+    $('main').replaceChildren(...sections.map(([title, list]) => {
       const s = el('section'), head = el('div', 'head'), grid = el('div', 'grid'), copy = el('button', '', 'Copy photo names');
       copy.disabled = !list.length;
       copy.onclick = () => navigator.clipboard.writeText(list.join('\n')).then(() => copy.textContent = 'Copied', fail);
@@ -289,11 +393,11 @@ function show(name) {
   $('bigName').textContent = `${name} (${i + 1} of ${order.length})`;
   $('prev').disabled = i <= 0;
   $('next').disabled = i >= order.length - 1;
-  $('bigPick').hidden = !PEOPLE[me];
-  if (PEOPLE[me]) setPick($('bigPick'), name);
+  $('bigPick').hidden = !people[me];
+  if (people[me]) setPick($('bigPick'), name);
   $('big').alt = name;
   $('big').removeAttribute('src');
-  load($('big'), drive(name, 1600));
+  load($('big'), name, 1600);
 }
 const step = d => { const n = order[order.indexOf(current) + d]; if (n) show(n); };
 $('prev').onclick = () => step(-1);
@@ -301,19 +405,46 @@ $('next').onclick = () => step(1);
 $('turn').onclick = () => rotate((turn + 3) % 4);
 $('bigPick').onclick = () => toggle(current);
 $('close').onclick = () => $('viewer').close();
-$('viewer').onclose = () => { current = null; };
+$('viewer').onclose = () => { current = null; $('big').dataset.id = ''; };
 $('viewer').onkeydown = e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); };
 $('tabAll').onclick = () => { tab = 'all'; draw(); scrollTo(0, 0); };
 $('tabSel').onclick = () => { tab = 'sel'; draw(); scrollTo(0, 0); };
 
+$('album').onchange = () => openAlbum($('album').value);
+$('inviteBtn').onclick = () => { $('source').hidden = true; $('invite').hidden = !$('invite').hidden; };
+$('revoke').onclick = async () => {
+  const email = album;
+  if (!confirm(`Remove access for ${email}? Their selections are kept and come back if you invite them again.`)) return;
+  try { await F.deleteDoc(F.doc(db, 'albums', email)); if (album === email) openAlbum(''); } catch (e) { fail(e); }
+};
+
 $('add').onclick = () => {
+  $('invite').hidden = true;
+  $('shareHelp').hidden = !!album; // private folders stay Restricted
   $('source').hidden = !$('source').hidden;
   $('link').value = list.folder ? 'https://drive.google.com/drive/folders/' + list.folder : '';
 };
 
+const folderId = link => link.match(/^https:\/\/drive\.google\.com\/.*folders\/([\w-]{10,})/)?.[1];
+// Selections are saved by name, so a photo listed before keeps the name it had.
+function byName(files, old = {}) {
+  const photos = {}, known = new Map(Object.entries(old).map(([label, id]) => [id, label]));
+  const kept = files.filter(({ id, name }) => known.get(id)?.startsWith(name));
+  const keptIds = new Set(kept.map(f => f.id));
+  for (const { id } of kept) photos[known.get(id)] = id;
+  for (const { id, name } of files) {
+    if (keptIds.has(id)) continue;
+    let label = name;
+    for (let n = 2; Object.hasOwn(photos, label); n++) label = `${name} (${n})`; // Drive allows repeated names
+    photos[label] = id;
+  }
+  return photos;
+}
+const privatePhotos = async (folder, old) => byName((await script({ action: 'scan', folder })).files, old);
+
 // Lists a folder that is shared by link. The key cannot read private Drive files.
-async function folderPhotos(folder) {
-  const photos = {};
+async function folderPhotos(folder, old) {
+  const files = [];
   let page = '';
   do {
     const query = new URLSearchParams({ key: firebaseConfig.apiKey, pageSize: 1000, orderBy: 'name', pageToken: page,
@@ -323,35 +454,72 @@ async function folderPhotos(folder) {
     const data = await res.json();
     if (res.status === 404) break;
     if (!res.ok) throw new Error(data.error?.message || 'Google Drive did not answer');
-    for (const { id, name } of data.files) {
-      let label = name;
-      for (let n = 2; Object.hasOwn(photos, label); n++) label = `${name} (${n})`; // Drive allows repeated names
-      photos[label] = id;
-    }
+    files.push(...data.files);
     page = data.nextPageToken || '';
   } while (page);
-  return photos;
+  return byName(files, old);
 }
 
 $('source').onsubmit = async ev => {
   ev.preventDefault();
   $('error').textContent = '';
-  const folder = $('link').value.match(/^https:\/\/drive\.google\.com\/.*folders\/([\w-]{10,})/)?.[1];
+  const folder = folderId($('link').value), target = listDoc(), from = album;
   if (!folder) return void ($('error').textContent = 'That is not a Google Drive folder link.');
   $('update').disabled = true;
   $('update').textContent = 'Updating…';
   try {
-    const photos = await folderPhotos(folder);
+    const photos = await (from ? privatePhotos : folderPhotos)(folder, ids);
     const count = Object.keys(photos).length;
-    if (!count) $('error').textContent = 'No photos found, so nothing was changed. Share the folder as "Anyone with the link" and try again.';
+    if (!count) $('error').textContent = 'No photos found, so nothing was changed. ' + (from ? 'Check the folder link.' : 'Share the folder as "Anyone with the link" and try again.');
     else {
-      await F.setDoc(F.doc(db, 'meta', 'list'), { photos, folder });
+      await F.setDoc(target, { photos, folder });
       $('source').hidden = true;
       $('status').textContent = `${count} photos loaded`;
     }
   } catch (e) { fail(e); }
   $('update').disabled = false;
   $('update').textContent = 'Update photos';
+};
+
+// Makes the login with a password nobody knows; the emailed link lets only the inbox owner set a real one.
+async function createLogin(email) {
+  const temp = initializeApp(app.options, 'invite'); // a second app, so the owner stays signed in
+  try {
+    const tempAuth = A.initializeAuth(temp, { persistence: A.inMemoryPersistence });
+    if (emu) A.connectAuthEmulator(tempAuth, 'http://localhost:9099');
+    await A.createUserWithEmailAndPassword(tempAuth, email, crypto.randomUUID() + 'Aa1!');
+  } catch (e) {
+    if (e.code !== 'auth/email-already-in-use') throw e;
+  } finally { await deleteApp(temp); }
+}
+$('invite').onsubmit = async ev => {
+  ev.preventDefault();
+  $('error').textContent = '';
+  const email = $('email').value.trim().toLowerCase(), folder = folderId($('inviteLink').value);
+  if (!folder) return void ($('error').textContent = 'That is not a Google Drive folder link.');
+  if (email.includes('/') || email === user) return void ($('error').textContent = 'Use the email of the person you are inviting.');
+  $('send').disabled = true;
+  $('send').textContent = 'Sending…';
+  let saved = false;
+  try {
+    const before = await F.getDocFromServer(F.doc(db, 'albums', email));
+    const photos = await privatePhotos(folder, before.data()?.photos);
+    if (!Object.keys(photos).length) $('error').textContent = 'No photos found in that folder, so nobody was invited.';
+    else {
+      await createLogin(email);
+      await F.setDoc(F.doc(db, 'albums', email), { photos, folder });
+      saved = true;
+      await sendPasswordLink(email);
+      $('invite').reset();
+      openAlbum(email);
+      $('status').textContent = 'Invitation sent to ' + email;
+    }
+  } catch (e) {
+    if (['auth/operation-not-allowed', 'auth/admin-restricted-operation'].includes(e.code)) $('error').textContent = 'Firebase does not allow new logins yet. Turn on "Enable create (sign-up)" in Authentication > Settings > User actions.';
+    else { fail(e); if (saved) $('error').textContent += ' The album was saved, but the email was not sent. Send the invitation again.'; }
+  }
+  $('send').disabled = false;
+  $('send').textContent = 'Send invitation';
 };
 addEventListener('beforeunload', e => { if (pending[me]) e.preventDefault(); });
 

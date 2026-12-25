@@ -16,7 +16,7 @@ const call = async (token, method, path, fields) => (await fetch(DB + path, {
   method, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
   body: fields && JSON.stringify({ fields }) })).status;
 const ids = { ids: { mapValue: { fields: {} } } };
-const [owner, sister, brother, stranger] = await Promise.all(['owner', 'sister', 'brother', 'stranger'].map(login));
+const [owner, sister, brother, stranger] = await Promise.all([...(process.argv.length > 2 ? process.argv.slice(2) : ['owner', 'sister', 'brother']), 'stranger'].map(login));
 
 assert.equal(await call(owner, 'PATCH', 'meta/list', {}), 200);
 for (const t of [owner, sister, brother]) assert.equal(await call(t, 'GET', 'meta/list'), 200);

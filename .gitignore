@@ -1,5 +1,6 @@
 # Never put wedding photos or secrets on GitHub
 photos.json
+live/
 *.jpg
 *.jpeg
 *.png

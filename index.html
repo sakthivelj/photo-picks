@@ -51,9 +51,9 @@
   <button class="main">Sign in</button>
 </form>
 <header id="top" hidden>
-  <button id="tabAll">All photos</button>
+  <button id="tabAll" hidden>All photos</button>
   <button id="tabSel">Selected photos</button>
-  <button id="add">Load photo list</button>
+  <button id="add" hidden>Load photo list</button>
   <input id="files" type="file" accept=".json" hidden>
   <span id="status" role="status"></span>
   <button id="out">Sign out</button>
@@ -96,7 +96,7 @@ const el = (tag, cls, text) => Object.assign(document.createElement(tag), { clas
 const PEOPLE = { sister: 'Sister', brother: 'Brother-in-law' };
 const picks = { sister: {}, brother: {} };
 const loaded = {}, pending = {}, cards = new Map();
-let me, ids = {}, names = [], tab, shown = [], current, leaving = false;
+let user, me, ids = {}, names = [], tab = 'all', shown = [], current, leaving = false;
 
 const fail = e => {
   console.error(e);
@@ -118,15 +118,24 @@ $('login').onsubmit = async ev => {
   }
 };
 
-A.onAuthStateChanged(auth, user => {
-  $('login').hidden = !!user;
-  $('top').hidden = !user;
-  if (!user) { if (me && !leaving) location.reload(); return; } // signed out in another tab
-  me = user.email.split('@')[0];
-  tab = PEOPLE[me] ? 'all' : 'sel';
-  $('tabAll').hidden = !PEOPLE[me];
-  $('add').hidden = me !== 'owner';
-  F.onSnapshot(F.doc(db, 'meta', 'list'), s => { ids = s.data()?.photos || {}; names = Object.keys(ids).sort(); loaded.list = true; draw(); }, fail);
+A.onAuthStateChanged(auth, u => {
+  $('login').hidden = !!u;
+  $('top').hidden = !u;
+  if (!u) { if (user && !leaving) location.reload(); return; } // signed out in another tab
+  user = u.email.split('@')[0];
+  F.onSnapshot(F.doc(db, 'meta', 'list'), s => {
+    ids = s.data()?.photos || {};
+    names = Object.keys(ids).sort();
+    // Who is sister or brother comes from the private list, so no names are in this public code.
+    // This only sets what is shown; firestore.rules decides what each login may do.
+    me = s.data()?.roles?.[user] || 'owner';
+    if (!PEOPLE[me]) tab = 'sel';
+    $('tabAll').hidden = !PEOPLE[me];
+    $('add').hidden = me !== 'owner';
+    loaded.list = true;
+    refresh();
+    draw();
+  }, fail);
   for (const who in PEOPLE)
     F.onSnapshot(F.doc(db, 'picks', who), { includeMetadataChanges: true }, s => {
       picks[who] = s.data()?.ids || {};
@@ -192,7 +201,7 @@ function refresh() {
   marks();
   if (current && PEOPLE[me]) setPick($('bigPick'), current);
   $('status').textContent = PEOPLE[me]
-    ? `${Object.keys(picks[me]).length} selected · ${pending[me] ? 'Saving…' : 'Saved'}` : '';
+    ? `${names.filter(n => picks[me][n]).length} selected · ${pending[me] ? 'Saving…' : 'Saved'}` : '';
   if (tab === 'sel' || !cards.size) draw(); // !cards.size: the list may arrive before the selections
 }
 
@@ -258,9 +267,9 @@ $('add').onclick = () => $('files').click();
 $('files').onchange = async () => {
   $('error').textContent = '';
   try {
-    const photos = JSON.parse(await $('files').files[0].text());
-    if (!Object.keys(photos).length || !Object.values(photos).every(id => /^[\w-]{20,}$/.test(id))) throw new Error('This is not the photo list file.');
-    await F.setDoc(F.doc(db, 'meta', 'list'), { photos }, { merge: true });
+    const { photos = {}, roles = {} } = JSON.parse(await $('files').files[0].text());
+    if (!Object.keys(photos).length || Object.values(roles).sort().join() !== 'brother,sister' || !Object.values(photos).every(id => /^[\w-]{20,}$/.test(id))) throw new Error('This is not the photo list file.');
+    await F.setDoc(F.doc(db, 'meta', 'list'), { photos, roles });
     $('status').textContent = `${Object.keys(photos).length} photos loaded`;
   } catch (e) { fail(e); }
   $('files').value = '';

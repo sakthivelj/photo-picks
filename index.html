@@ -68,10 +68,11 @@
 
 <dialog id="scanner" aria-labelledby="scanTitle">
   <h2 id="scanTitle">Scan my face</h2>
-  <p class="help">Look straight, then left, then right. The picture and the face map stay on this device. They are not uploaded, and signing out deletes them.</p>
+  <p class="help">The picture and the face map stay on this device. They are not uploaded, and signing out deletes them.</p>
   <div id="scanView" hidden><video id="scanVideo" playsinline muted></video><progress id="scanDone" max="1" value="0" aria-label="Scan progress"></progress><p id="scanText" role="status"></p></div>
   <p id="scanNote" role="alert"></p>
-  <div class="row"><button type="button" class="main" id="scanStart">Open camera</button><label class="file">Use a photo of me<input id="scanPhoto" type="file" accept="image/*"></label><button type="button" id="scanCancel">Cancel</button></div>
+  <div id="scanFaces"></div>
+  <div class="row"><button type="button" class="main" id="scanStart">Open camera</button><button type="button" id="scanPoint">Choose from these photos</button><label class="file" id="scanFile">Use a photo of me<input id="scanPhoto" type="file" accept="image/*"></label><button type="button" id="scanCancel">Cancel</button></div>
 </dialog>
 
 <dialog id="viewer" aria-label="Photo">

@@ -91,6 +91,7 @@ main h2 { font-size:1.6rem; } main h3 { font-size:1.05rem; }
 #scanner[open] { display:grid; gap:14px; } #scanner::backdrop { background:#6d0f3099; }
 #scanView { display:grid; gap:10px; justify-items:center; }
 #scanVideo { width:min(260px,70vw); aspect-ratio:3/4; object-fit:cover; border-radius:50%; border:5px solid var(--marigold); transform:scaleX(-1); background:#2a0915; } /* mirrored, like a mirror */
+#scanFaces { display:flex; flex-wrap:wrap; gap:12px; justify-content:center; } #scanFaces:empty { display:none; } .face { height:auto; padding:4px; border:0; border-radius:50%; } .face .avatar { width:92px; height:92px; } .face:hover .avatar { border-color:var(--pick); }
 #scanDone { width:100%; accent-color:var(--pick); } #scanText { font-size:1.15rem; font-weight:600; text-align:center; min-height:2lh; }
 .file { display:flex; align-items:center; min-height:44px; padding:0 16px; border:1px solid var(--line); border-radius:10px; cursor:pointer; position:relative; } .file input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; } .file:focus-within { outline:3px solid var(--marigold); outline-offset:2px; }
 

@@ -42,6 +42,11 @@ function portrait(source, { x, y, width, height }) {
   c.getContext('2d').drawImage(source, x + width / 2 - side / 2, y + height / 2 - side / 2, side, side, 0, 0, 160, 160);
   return c.toDataURL('image/jpeg', .85);
 }
+// Every face in a photo, each with a small picture, so a person can point at their own.
+export async function choices(img) {
+  await load();
+  return (await look(img, .35)).map(f => ({ maps: [round(f.descriptor)], picture: portrait(img, f.detection.box) }));
+}
 export async function fromPhoto(file) {
   const img = await createImageBitmap(file), c = document.createElement('canvas'), k = Math.min(1, 1200 / Math.max(img.width, img.height));
   c.width = img.width * k; c.height = img.height * k;

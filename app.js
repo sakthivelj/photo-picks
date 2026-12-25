@@ -173,6 +173,7 @@ function readPhotos() {
 function openEvent(id) {
   eventId = id;
   hunt = null;
+  pointing = false;
   tab = '';
   part = null;
   cards.clear();
@@ -205,9 +206,9 @@ function draw() {
   seen(eventId);
   tab ||= runs(e) || mine().done ? 'sel' : 'all';
   const bar = el('div', 'bar');
-  if (canPick()) bar.append(chooseButton());
+  if (canPick() && !pointing) bar.append(chooseButton());
   for (const [key, text] of [['all', 'All photos'], ['sel', runs(e) ? 'Final list' : 'Selected photos'], ['me', 'Photos of me']])
-    bar.append(button(text, () => { tab = key; draw(); }, tab === key ? 'on' : ''));
+    bar.append(button(text, () => { tab = key; pointing = false; draw(); }, tab === key ? 'on' : ''));
   $('main').replaceChildren(el('div', '', ''), bar, ...(tab === 'all' ? [...partButtons(), all()] : tab === 'me' ? [...partButtons(), ...photosOfMe()] : selected(e)));
   $('main').firstChild.id = 'panels';
   drawPanels();
@@ -281,13 +282,14 @@ function faceButtons() {
 }
 
 // ---------- Photos of me ----------
+let pointing = false; // choosing my face from the event's photos
 let hunt; // { far: photo id -> how different its closest face is from mine, running, failed }
 function photosOfMe() {
   shown = [];
   const face = myFace();
   if (!face) return [el('div', 'empty', '', el('h2', '', 'Find photos of you'),
     el('p', '', 'Scan your face once, and this page finds the photos you are in.'),
-    el('p', 'help', 'Your camera picture and face map stay on this device. They are not uploaded.'), button('Scan my face', scan, 'main'))];
+    el('p', 'help', 'Your camera picture and face map stay on this device. They are not uploaded.'), el('div', 'row', '', button('Scan my face', scan, 'main'), button('Choose from these photos', point)))];
   if (!hunt) {
     const h = hunt = { far: new Map(), running: false, failed: 0 };
     Face.kept(Object.values(ids)).then(known => { for (const [id, faces] of known) h.far.set(id, Face.closest(faces, face.maps)); }, console.error)
@@ -357,8 +359,36 @@ async function search() {
 
 // The scan window: camera first, or one photo when there is no camera.
 let scanning = 0;
+function point() {
+  $('scanner').close();
+  pointing = true;
+  tab = 'all';
+  draw();
+  scrollTo(0, 0);
+}
+async function pointAt(name) {
+  const mine = ++scanning;
+  scan();
+  $('scanTitle').textContent = 'Which one is you?';
+  $('scanStart').hidden = $('scanFile').hidden = $('scanPoint').hidden = true;
+  $('scanNote').textContent = 'Looking for faces. The first time takes up to a minute.';
+  try {
+    const img = await readable(ids[name]), faces = img ? await Face.choices(img) : [];
+    if (mine !== scanning) return;
+    $('scanNote').textContent = !img ? 'This photo could not be read. Try another one.' : faces.length ? '' : 'No face found in this photo. Try another one.';
+    $('scanFaces').replaceChildren(...faces.map((f, i) => {
+      const b = button('', () => { pointing = false; tab = 'me'; saveFace(f); }, 'face');
+      b.append(Object.assign(el('img', 'avatar'), { src: f.picture, alt: `Face ${i + 1}` }));
+      return b;
+    }));
+  } catch (e) { console.error(e); if (mine === scanning) $('scanNote').textContent = 'The face search could not start. Check your connection and try again.'; }
+}
 function scan() {
   $('scanNote').textContent = '';
+  $('scanTitle').textContent = 'Scan my face';
+  $('scanFaces').replaceChildren();
+  $('scanFile').hidden = false;
+  $('scanPoint').hidden = !event(); // the home page has no photos to choose from
   $('scanStart').hidden = false;
   $('scanView').hidden = true;
   $('scanner').showModal();
@@ -400,6 +430,7 @@ $('scanPhoto').onchange = async ev => {
   try { const face = await Face.fromPhoto(file); if (mine === scanning) saveFace(face); }
   catch (e) { console.error(e); $('scanNote').textContent = e.say || 'That photo could not be read. Try another one.'; }
 };
+$('scanPoint').onclick = point;
 $('scanCancel').onclick = () => $('scanner').close();
 $('scanner').onclose = () => { scanning++; };
 
@@ -407,6 +438,8 @@ $('scanner').onclose = () => { scanning++; };
 function drawPanels() {
   const e = event(), box = $('panels');
   if (!e || !box) return;
+  if (pointing) return box.replaceChildren(el('div', 'panel profile', '', el('div', '', '', el('h2', '', 'Which photo are you in?'), el('p', 'help', 'Tap a photo where your face is clear and looks at the camera. Then tap your face.')),
+    button('Cancel', () => { pointing = false; tab = 'me'; draw(); })));
   const parts = [];
   if (runs(e)) {
     const done = e.people.filter(p => pickOf(eventId, p).done).length;
@@ -431,7 +464,7 @@ function drawPanels() {
 
 function card(name) {
   if (cards.has(name)) return cards.get(name);
-  const img = el('img'), open = button('', () => show(name), 'open');
+  const img = el('img'), open = button('', () => pointing ? pointAt(name) : show(name), 'open');
   img.alt = name;
   img.loading = 'lazy';
   open.append(img);
@@ -453,7 +486,7 @@ function marks() {
     c.querySelector('.marks').textContent = e.people.filter(p => p !== user && pickOf(eventId, p).ids[name]).map(p => nameOf(e, p)).join(', ');
     c.classList.toggle('mine', !!mine().ids[name]);
     const b = c.querySelector('.pick');
-    b.hidden = !canPick();
+    b.hidden = !canPick() || pointing;
     setPick(b, name);
   }
 }

@@ -48,6 +48,17 @@
   #big.side { width:100cqh; height:100cqw; }
   #bar { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; align-items:center; padding:10px; }
   #bigName { width:100%; text-align:center; }
+  @media (max-width:600px) { /* keep the bar short, so the photos get the screen */
+    header { gap:6px; padding:6px 10px; }
+    header button { padding:0 12px; }
+    #status { margin-left:0; order:1; font-size:.8rem; }
+    #who { order:1; margin-left:auto; font-size:.8rem; }
+    #tabAll, #tabSel { flex:1; white-space:nowrap; }
+    #bar { gap:6px; padding:8px 6px; }
+    #bar button { padding:0 12px; }
+    #bigPick { order:-1; width:100%; min-height:52px; }
+    #bigName { order:-2; }
+  }
 </style>
 </head>
 <body>
@@ -120,7 +131,7 @@ if (emu) {
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text || '' });
 const FAMILY = { sister: 'Sister', brother: 'Brother-in-law' };
-const cards = new Map();
+const cards = new Map(), bigs = new Map();
 // album is an invited user's email, or '' for the family album. people are those who select in it.
 let album = '', people = FAMILY, picks = {}, loaded = {}, pending = {};
 let user, me, list = {}, ids = {}, names = [], tab, shown = [], current, leaving = false;
@@ -215,6 +226,7 @@ function openAlbum(email) {
   people = email ? { [email]: email } : FAMILY;
   list = {}; ids = {}; names = []; loaded = {};
   cards.clear();
+  bigs.clear();
   $('viewer').close();
   $('source').hidden = $('invite').hidden = true;
   $('revoke').hidden = me !== 'owner' || !album;
@@ -227,7 +239,7 @@ function openAlbum(email) {
     list = s.data() || {};
     ids = list.photos || {};
     names = Object.keys(ids).sort();
-    for (const name of cards.keys()) if (old[name] !== ids[name]) cards.delete(name);
+    for (const name of cards.keys()) if (old[name] !== ids[name]) { cards.delete(name); bigs.delete(name); }
     loaded.list = true;
     if (album && list.folder !== folder) watchPicks(); // selections belong to one folder
     refresh();
@@ -326,7 +338,20 @@ function setPick(b, name) {
   b.setAttribute('aria-pressed', on);
 }
 
+// Remembers the last photo on this device, so choosing can continue after a break.
+const place = () => `last:${user}:${album}`;
+const remember = name => { if (people[me]) try { localStorage.setItem(place(), name); } catch { /* storage is off */ } };
+function continueButton() {
+  let last;
+  try { last = localStorage.getItem(place()); } catch { /* storage is off */ }
+  if (!people[me] || names.indexOf(last) < 6) return [];
+  const b = el('button', '', `Continue from ${last}`);
+  b.onclick = () => { const c = card(last); c.scrollIntoView({ block: 'center' }); c.querySelector('.open').focus({ preventScroll: true }); };
+  return [b];
+}
+
 function toggle(name) {
+  remember(name);
   $('error').textContent = '';
   // Merges one photo at a time, so two phones or tabs never overwrite each other.
   F.setDoc(picksDoc(me), { ids: { [name]: picks[me][name] ? F.deleteField() : true } }, { merge: true }).catch(fail);
@@ -344,7 +369,7 @@ function marks() {
 function refresh() {
   marks();
   if (current && people[me]) setPick($('bigPick'), current);
-  if (people[me]) $('status').textContent = `${names.filter(n => picks[me][n]).length} selected · ${pending[me] ? 'Saving…' : 'Saved'}`;
+  if (people[me]) $('status').textContent = `${names.filter(n => picks[me][n]).length} of ${names.length} selected · ${pending[me] ? 'Saving…' : 'Saved'}`;
   if (tab === 'sel' || !cards.size) draw(); // !cards.size: the list may arrive before the selections
 }
 
@@ -359,7 +384,7 @@ function draw() {
     shown = names;
     const g = el('div', 'grid');
     g.append(...names.map(card));
-    $('main').replaceChildren(g);
+    $('main').replaceChildren(...continueButton(), g);
   } else {
     const g = album ? null : groups(names, picks.sister, picks.brother);
     const sections = album ? [['Selected', names.filter(n => picks[album][n])]]
@@ -385,6 +410,11 @@ function rotate(quarter) {
   $('big').style.rotate = turn * 90 + 'deg';
   $('big').classList.toggle('side', turn % 2 === 1);
 }
+// Large photos load apart from the page. The next one is fetched early, so moving on feels instant.
+function big(name) {
+  if (!bigs.has(name)) { const img = new Image(); bigs.set(name, img); load(img, name, 1600); }
+  return bigs.get(name);
+}
 function show(name) {
   rotate(0);
   if (!$('viewer').open) { order = [...shown]; $('viewer').showModal(); }
@@ -396,8 +426,18 @@ function show(name) {
   $('bigPick').hidden = !people[me];
   if (people[me]) setPick($('bigPick'), name);
   $('big').alt = name;
-  $('big').removeAttribute('src');
-  load($('big'), name, 1600);
+  remember(name);
+  const next = order[i + 1], small = cards.get(name)?.querySelector('img'), full = big(name);
+  for (const n of bigs.keys()) if (![name, next, order[i - 1]].includes(n)) bigs.delete(n);
+  const ready = () => {
+    if (current !== name) return;
+    $('big').src = full.src;
+    if (next) big(next);
+  };
+  if (full.naturalWidth) return ready();
+  if (small?.naturalWidth) $('big').src = small.src; // the small photo, until the large one is here
+  else $('big').removeAttribute('src');
+  full.addEventListener('load', ready, { once: true });
 }
 const step = d => { const n = order[order.indexOf(current) + d]; if (n) show(n); };
 $('prev').onclick = () => step(-1);
@@ -405,7 +445,15 @@ $('next').onclick = () => step(1);
 $('turn').onclick = () => rotate((turn + 3) % 4);
 $('bigPick').onclick = () => toggle(current);
 $('close').onclick = () => $('viewer').close();
-$('viewer').onclose = () => { current = null; $('big').dataset.id = ''; };
+$('viewer').onclose = () => { current = null; };
+let touch;
+$('stage').addEventListener('touchstart', e => { touch = e.touches.length === 1 && !(visualViewport?.scale > 1.01) ? e.touches[0] : null; }, { passive: true });
+$('stage').addEventListener('touchend', e => { // swipe left or right to move; pinching to zoom does not count
+  if (!touch) return;
+  const x = e.changedTouches[0].clientX - touch.clientX, y = e.changedTouches[0].clientY - touch.clientY;
+  touch = null;
+  if (Math.abs(x) > 50 && Math.abs(x) > 2 * Math.abs(y)) step(x < 0 ? 1 : -1);
+}, { passive: true });
 $('viewer').onkeydown = e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); };
 $('tabAll').onclick = () => { tab = 'all'; draw(); scrollTo(0, 0); };
 $('tabSel').onclick = () => { tab = 'sel'; draw(); scrollTo(0, 0); };
@@ -527,6 +575,7 @@ $('out').onclick = async () => {
   if (pending[me]) return void ($('error').textContent = 'Still saving. Wait until it finishes, then sign out.');
   try {
     leaving = true;
+    for (const key of Object.keys(localStorage)) if (key.startsWith('last:')) localStorage.removeItem(key);
     $('main').replaceChildren();
     await A.signOut(auth);
     await F.terminate(db);

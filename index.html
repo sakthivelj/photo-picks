@@ -22,6 +22,8 @@
   #source p { margin:0; color:var(--soft); }
   #login label, #source label { display:grid; gap:4px; }
   #login input, #source input { height:48px; padding:0 12px; border:1px solid var(--soft); border-radius:8px; background:var(--paper); color:var(--ink); }
+  #login .check { display:flex; align-items:center; gap:10px; }
+  #login .check input { width:22px; height:22px; }
   header { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px; background:var(--bg); border-bottom:1px solid var(--line); }
   #status { margin-left:auto; color:var(--soft); }
   #error { color:var(--bad); margin:0; padding:0 16px; } #error:not(:empty) { padding:10px 16px; }
@@ -50,6 +52,7 @@
   <h1>Wedding photos</h1>
   <label>Username or email <input id="user" autocomplete="username" autocapitalize="none" required></label>
   <label>Password <input id="pass" type="password" autocomplete="current-password" required></label>
+  <label class="check"><input id="peek" type="checkbox"> Show password</label>
   <button class="main">Sign in</button>
 </form>
 <header id="top" hidden>
@@ -113,6 +116,7 @@ const fail = e => {
     : 'Something went wrong: ' + (e.code || e.message);
 };
 
+$('peek').onchange = () => { $('pass').type = $('peek').checked ? 'text' : 'password'; };
 $('login').onsubmit = async ev => {
   ev.preventDefault();
   $('error').textContent = '';
@@ -120,10 +124,14 @@ $('login').onsubmit = async ev => {
     const name = $('user').value.trim().toLowerCase();
     await A.signInWithEmailAndPassword(auth, name.includes('@') ? name : name + '@wedding.example', $('pass').value);
     $('pass').value = '';
+    $('peek').checked = false;
+    $('pass').type = 'password';
   } catch (e) {
     if (e.code === 'auth/network-request-failed') fail({ code: 'unavailable' });
     else if (e.code === 'auth/too-many-requests') $('error').textContent = 'Too many tries. Wait a few minutes and try again.';
-    else $('error').textContent = 'Wrong username or password.';
+    else if (['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email', 'auth/missing-password'].includes(e.code))
+      $('error').textContent = 'Wrong username or password. Tick "Show password" to check what you typed.';
+    else fail(e);
   }
 };
 

@@ -48,7 +48,7 @@
 <body>
 <form id="login" hidden>
   <h1>Wedding photos</h1>
-  <label>Username <input id="user" autocomplete="username" autocapitalize="none" required></label>
+  <label>Username or email <input id="user" autocomplete="username" autocapitalize="none" required></label>
   <label>Password <input id="pass" type="password" autocomplete="current-password" required></label>
   <button class="main">Sign in</button>
 </form>
@@ -62,8 +62,8 @@
 <p id="error" role="alert"></p>
 <form id="source" hidden>
   <label>Google Drive folder link <input id="link" type="url" required placeholder="https://drive.google.com/drive/folders/…"></label>
-  <label>Sister's username <input id="sisterName" autocapitalize="none" autocomplete="off" required></label>
-  <label>Brother-in-law's username <input id="brotherName" autocapitalize="none" autocomplete="off" required></label>
+  <label>Sister's username or email <input id="sisterName" autocapitalize="none" autocomplete="off" required></label>
+  <label>Brother-in-law's username or email (optional) <input id="brotherName" autocapitalize="none" autocomplete="off"></label>
   <p>Share the folder as "Anyone with the link". Press Update photos again whenever you add photos to it.</p>
   <button class="main" id="update">Update photos</button>
 </form>
@@ -117,7 +117,8 @@ $('login').onsubmit = async ev => {
   ev.preventDefault();
   $('error').textContent = '';
   try {
-    await A.signInWithEmailAndPassword(auth, $('user').value.trim().toLowerCase() + '@wedding.example', $('pass').value);
+    const name = $('user').value.trim().toLowerCase();
+    await A.signInWithEmailAndPassword(auth, name.includes('@') ? name : name + '@wedding.example', $('pass').value);
     $('pass').value = '';
   } catch (e) {
     if (e.code === 'auth/network-request-failed') fail({ code: 'unavailable' });
@@ -130,7 +131,7 @@ A.onAuthStateChanged(auth, u => {
   $('login').hidden = !!u;
   $('top').hidden = !u;
   if (!u) { if (user && !leaving) location.reload(); return; } // signed out in another tab
-  user = u.email.split('@')[0];
+  user = u.email.replace('@wedding.example', '');
   F.onSnapshot(F.doc(db, 'meta', 'list'), s => {
     list = s.data() || {};
     ids = list.photos || {};
@@ -314,7 +315,7 @@ $('source').onsubmit = async ev => {
     const count = Object.keys(photos).length;
     if (!count) $('error').textContent = 'No photos found, so nothing was changed. Share the folder as "Anyone with the link" and try again.';
     else {
-      await F.setDoc(F.doc(db, 'meta', 'list'), { photos, folder, roles: { [sister]: 'sister', [brother]: 'brother' } });
+      await F.setDoc(F.doc(db, 'meta', 'list'), { photos, folder, roles: { [sister]: 'sister', ...(brother && { [brother]: 'brother' }) } });
       $('source').hidden = true;
       $('status').textContent = `${count} photos loaded`;
     }

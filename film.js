@@ -1,4 +1,4 @@
-// The front page: two film strips slide past while a pointer picks photos. All drawings, no real photos.
+// The front page: two film strips slide past while four people pick photos together. All drawings, no real photos.
 const petals = (n, r, w, l, fill) => Array.from({ length: n }, (_, i) => `<ellipse cx="0" cy="${-r}" rx="${w}" ry="${l}" fill="${fill}" transform="rotate(${i * 360 / n})"/>`).join('');
 const dots = (points, r, fill) => points.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>`).join('');
 const hang = (x1, x2, y, drop, n) => Array.from({ length: n }, (_, i) => { const t = i / (n - 1); return [x1 + (x2 - x1) * t, y + drop * 4 * t * (1 - t)]; });
@@ -19,41 +19,64 @@ const scenes = [
   ['#6a2fa0', [[36, 32, '#f2a93b'], [84, 26, '#e0708a'], [66, 56, '#7fd6c2']].map(([x, y, c]) => `<g transform="translate(${x} ${y})" stroke="${c}" stroke-width="1.8" stroke-linecap="round">${Array.from({ length: 12 }, (_, i) => `<path d="M0-6V-17" transform="rotate(${i * 30})"/>`).join('')}</g>`).join('')],
   // cake
   ['#9ec7bd', `<rect y="66" width="120" height="14" fill="#6d9d92"/><g fill="#fffaf0"><rect x="34" y="46" width="52" height="20" rx="3"/><rect x="42" y="30" width="36" height="17" rx="3"/><rect x="50" y="17" width="20" height="14" rx="3"/></g>${dots([[38, 47], [50, 47], [62, 47], [74, 47], [82, 47], [46, 31], [58, 31], [70, 31], [60, 14]], 3, '#b8405e')}`],
+  // camera
+  ['#2aa7b8', `<rect x="28" y="26" width="64" height="40" rx="7" fill="#24323f"/><path d="M48 26l5-9h14l5 9z" fill="#24323f"/><circle cx="60" cy="46" r="15" fill="#f7f1e3"/><circle cx="60" cy="46" r="11" fill="#3b6f9c"/><circle cx="56" cy="42" r="3.500" fill="#fff"/><circle cx="83" cy="34" r="3" fill="#e0405f"/>`],
+  // mandap
+  ['#f7b7c5', `<rect y="68" width="120" height="12" fill="#c45873"/><path d="M22 28q38-26 76 0z" fill="#c2183f"/><g fill="#8f1236"><rect x="26" y="28" width="6" height="40"/><rect x="88" y="28" width="6" height="40"/></g>${dots(hang(29, 91, 31, 9, 13), 3.4, '#ffb01f')}<path d="M60 48q8 10 0 17q-8-7 0-17z" fill="#ff7a1a"/><rect x="50" y="63" width="20" height="6" fill="#8a4b2a"/>`],
+  // dhol
+  ['#7cb342', `<g transform="rotate(-14 60 42)"><path d="M32 24h56q8 18 0 36H32q-8-18 0-36z" fill="#d8432f"/><path d="M34 26l13 32 13-32 13 32 13-32" fill="none" stroke="#ffe08a" stroke-width="2.500"/><ellipse cx="31" cy="42" rx="7" ry="19" fill="#fff4dc"/><ellipse cx="89" cy="42" rx="7" ry="19" fill="#fff4dc"/></g>`],
+  // rangoli
+  ['#4b3fa8', `<g transform="translate(60 40)">${petals(12, 26, 4, 8, '#ff6f91')}${petals(12, 17, 4, 7, '#ffd23f')}${petals(8, 9, 3.5, 6, '#4fd1b5')}<circle r="4" fill="#fff"/></g>`],
 ];
-const frame = ([sky, art]) => `<div class="frame"><svg viewBox="0 0 120 80" preserveAspectRatio="xMidYMid slice"><rect width="120" height="80" fill="${sky}"/>${art}</svg></div>`;
-const strip = (list, way) => `<div class="strip ${way}"><div class="reel">${[...list, ...list, ...list, ...list].map(frame).join('')}</div></div>`;
+// To show real photos instead, put them in a "film" folder and list them here, for example ['film/1.jpg', 'film/2.jpg'].
+// Everyone on the internet can see these, so use only photos you may publish.
+const PHOTOS = [];
+const slides = PHOTOS.length ? PHOTOS : scenes, N = slides.length;
+const frame = slide => typeof slide === 'string' ? `<div class="frame"><img src="${slide}" alt=""></div>` : drawing(slide);
+const drawing = ([sky, art]) => `<div class="frame"><svg viewBox="0 0 120 80" preserveAspectRatio="xMidYMid slice"><rect width="120" height="80" fill="${sky}"/>${art}</svg></div>`;
+const strip = (list, way) => { // each half must be wider than the screen, so the loop has no gap
+  const half = Array(Math.ceil(16 / list.length)).fill(list).flat();
+  return `<div class="strip ${way}"><div class="reel">${half.concat(half).map(frame).join('')}</div></div>`;
+};
 const film = document.getElementById('film');
+const PEOPLE = [['Bride', '#c2185b'], ['Groom', '#1565c0'], ['Mom', '#7b1fa2'], ['Friend', '#00796b']];
 const ROWS = 8; // enough to cover a tall phone; the rest is cut off
-film.innerHTML = Array.from({ length: ROWS }, (_, i) => strip([...scenes.slice(i * 3 % 8), ...scenes.slice(0, i * 3 % 8)], i % 2 ? 'right' : 'left')).join('')
-  + '<div id="cursor"><svg viewBox="0 0 24 30"><path d="M3 2l17 15-8 1 5 9-4 2-5-9-5 5z" fill="#fff" stroke="#14201d" stroke-width="1.500"/></svg></div>';
+film.innerHTML = Array.from({ length: ROWS }, (_, i) => strip([...slides.slice(i * 5 % N), ...slides.slice(0, i * 5 % N)], i % 2 ? 'right' : 'left')).join('')
+  + PEOPLE.map(([name, color]) => `<div class="cursor" style="--who:${color}"><svg viewBox="0 0 24 30"><path d="M3 2l17 15-8 1-5 7z" fill="${color}" stroke="#fff" stroke-width="1.500" stroke-linejoin="round"/></svg><b>${name}</b></div>`).join('');
 
-const cursor = document.getElementById('cursor'), still = matchMedia('(prefers-reduced-motion: reduce)');
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+let mouse = { x: -999, y: -999 }; // the visitor's own pointer; the others stay away from it
+addEventListener('pointermove', e => { mouse = { x: e.clientX, y: e.clientY }; });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const pick = list => list[Math.floor(Math.random() * list.length)];
-async function pickOne() {
+async function pickOne(cursor) {
   // The film keeps sliding while the pointer travels, so aim where the photo will be.
   const move = 900, busy = ['.say', '#login'].map(q => document.querySelector(q).getBoundingClientRect());
   const ahead = f => { const reel = f.parentElement; return (reel.parentElement.classList.contains('right') ? 1 : -1) * reel.offsetWidth / 2 / 90000 * move; };
-  const target = pick([...film.querySelectorAll('.frame:not(.picked)')].filter(f => {
+  const target = pick([...film.querySelectorAll('.frame:not(.picking)')].filter(f => {
     const r = f.getBoundingClientRect(), x = ahead(f);
     const cx = (r.left + r.right) / 2 + x, cy = (r.top + r.bottom) / 2;
     return cx > 40 && cx < innerWidth - 40 && cy > 20 && cy < innerHeight - 30
+      && Math.hypot(cx - mouse.x, cy - mouse.y) > 260
       && !busy.some(b => r.right + x > b.left && r.left + x < b.right && r.bottom > b.top && r.top < b.bottom); // never behind the words
   }));
   if (!target) return;
+  target.classList.add('picking'); // so no one else goes for it
   const reel = target.parentElement, slid = new DOMMatrix(getComputedStyle(reel).transform).m41;
   // Offsets inside #film, because it is tilted.
   cursor.style.transform = `translate(${target.offsetLeft + slid + ahead(target) + target.offsetWidth * .55}px, ${reel.parentElement.offsetTop + reel.offsetTop + target.offsetHeight * .55}px)`;
   await wait(move);
   cursor.classList.add('press');
+  target.style.setProperty('--who', cursor.style.getPropertyValue('--who'));
   target.classList.add('picked');
-  setTimeout(() => target.classList.remove('picked'), 7000);
+  setTimeout(() => target.classList.remove('picked', 'picking'), 6000);
   await wait(160);
   cursor.classList.remove('press');
 }
-(async () => {
+film.querySelectorAll('.cursor').forEach(async (cursor, i) => {
+  await wait(i * 700); // not all at the same moment
   while (!still.matches) {
-    if (!film.closest('[hidden]') && !document.hidden) await pickOne();
-    await wait(1100);
+    if (!film.closest('[hidden]') && !document.hidden) await pickOne(cursor);
+    await wait(1600 + Math.random() * 1800);
   }
-})();
+});

@@ -7,6 +7,7 @@ through the photos and sends a final selection, which is locked until the photog
 This repository holds code only, never photos. GitHub Pages serves the page. Firebase (free Spark plan, no card)
 holds logins, photo names and selections. Photos stay in Google Drive.
 
+- Front-page photos and pointer names: top of `film.js`. Colours and photo strength: top of `style.css`.
 - `index.html`, `style.css`, `app.js`: the site. `film.js`: the moving film on the front page (drawings, not photos).
 - `firestore.rules`: who can see and change what. `drive-script/`: reads restricted folders of the site owner's Drive.
 

@@ -18,6 +18,9 @@ const call = async (token, method, path, fields) => (await fetch(DB + path, {
 const ids = { ids: { mapValue: { fields: {} } } };
 const [owner, sister, brother, stranger] = await Promise.all([...(process.argv.length > 2 ? process.argv.slice(2) : ['owner', 'sister', 'brother']), 'stranger'].map(login));
 
+// Each login can see only its own role. 404 means allowed (the document is empty on purpose).
+for (const [t, mine] of [[owner, 'owner'], [sister, 'sister'], [brother, 'brother'], [stranger, ''], [null, '']])
+  for (const role of ['owner', 'sister', 'brother']) assert.equal(await call(t, 'GET', 'role/' + role), role === mine ? 404 : 403);
 assert.equal(await call(owner, 'PATCH', 'meta/list', {}), 200);
 for (const t of [owner, sister, brother]) assert.equal(await call(t, 'GET', 'meta/list'), 200);
 for (const t of [null, stranger]) {

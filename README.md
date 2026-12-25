@@ -11,12 +11,11 @@ Photos stay in Google Drive and are shown from there, so the Drive folder must s
    `USERNAME@wedding.example`. People type only the username on the site.
 3. Authentication > Settings > User actions: turn off "Enable create (sign-up)".
 4. Create the Firestore database, then `firebase deploy --only firestore:rules --project PROJECT_ID`,
-   using a private copy of `firestore.rules` with the real usernames in `isUser('owner')`, `isUser('sister')`, `isUser('brother')`
-   and `isUser(who)` (see `live/`, which is not on GitHub).
+   using a private copy of `firestore.rules` with the real emails (see `live/`, which is not on GitHub).
    Do steps 2 and 3 before this one, so nobody else can register those names.
 5. Publish this folder with GitHub Pages.
 6. Enable the Google Drive API in the project and allow it on the Firebase browser key.
-7. Sign in as the owner, press **Change Drive link**, paste the folder link and enter the two usernames.
+7. Sign in as the owner, press **Change Drive link**, and paste the folder link.
    Press **Update photos** again whenever photos are added to the folder.
 
 Anyone who has the Drive link can open the photos without a login.

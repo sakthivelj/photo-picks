@@ -4,18 +4,25 @@ service cloud.firestore {
     // Only these three logins exist for the app. Any other account gets nothing.
     function isUser(who) {
       return request.auth != null
-        && request.auth.token.email == who + '@wedding.example';
+        && request.auth.token.email == who;
     }
-    function family() { return isUser('owner') || isUser('sister') || isUser('brother'); }
+    function owner() { return isUser('owner@wedding.example'); }
+    function sister() { return isUser('sister@wedding.example'); }
+    function brother() { return isUser('brother@wedding.example'); }
+    function family() { return owner() || sister() || brother(); }
 
+    // Lets the page ask who is signed in. Nothing is stored here.
+    match /role/{who} {
+      allow get: if (who == 'owner' && owner()) || (who == 'sister' && sister()) || (who == 'brother' && brother());
+    }
     match /meta/list {
       allow read: if family();
-      allow create, update: if isUser('owner');
+      allow create, update: if owner();
     }
     // Each person can change only their own selections. Nobody can delete the list.
     match /picks/{who} {
       allow read: if family();
-      allow create, update: if who in ['sister', 'brother'] && isUser(who)
+      allow create, update: if ((who == 'sister' && sister()) || (who == 'brother' && brother()))
         && request.resource.data.keys().hasOnly(['ids'])
         && request.resource.data.ids is map;
     }

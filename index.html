@@ -68,8 +68,6 @@
 <p id="error" role="alert"></p>
 <form id="source" hidden>
   <label>Google Drive folder link <input id="link" type="url" required placeholder="https://drive.google.com/drive/folders/…"></label>
-  <label>Sister's username or email <input id="sisterName" autocapitalize="none" autocomplete="off" required></label>
-  <label>Brother-in-law's username or email (optional) <input id="brotherName" autocapitalize="none" autocomplete="off"></label>
   <p>Share the folder as "Anyone with the link". Press Update photos again whenever you add photos to it.</p>
   <button class="main" id="update">Update photos</button>
 </form>
@@ -151,21 +149,29 @@ $('login').onsubmit = async ev => {
   }
 };
 
-A.onAuthStateChanged(auth, u => {
+// Asks Firebase which person this login is: the rules let each login read only its own role.
+async function findRole() {
+  const roles = ['owner', 'sister', 'brother'];
+  const tries = await Promise.allSettled(roles.map(r => F.getDocFromServer(F.doc(db, 'role', r))));
+  const i = tries.findIndex(t => t.status === 'fulfilled');
+  if (i < 0) throw (tries.find(t => t.reason.code !== 'permission-denied') || tries[0]).reason;
+  return roles[i];
+}
+
+A.onAuthStateChanged(auth, async u => {
   $('login').hidden = !!u;
   $('top').hidden = !u;
   if (!u) { if (user && !leaving) location.reload(); return; } // signed out in another tab
-  user = u.email.replace('@wedding.example', '');
+  user = u.email;
+  $('main').textContent = 'Loading…';
+  try { me = await findRole(); } catch (e) { $('main').textContent = ''; return fail(e); }
+  if (!PEOPLE[me]) tab = 'sel';
+  $('tabAll').hidden = !PEOPLE[me];
+  $('add').hidden = me !== 'owner';
   F.onSnapshot(F.doc(db, 'meta', 'list'), s => {
     list = s.data() || {};
     ids = list.photos || {};
     names = Object.keys(ids).sort();
-    // Who is sister or brother comes from the private list, so no names are in this public code.
-    // This only sets what is shown; firestore.rules decides what each login may do.
-    me = list.roles?.[user] || 'owner';
-    if (!PEOPLE[me]) tab = 'sel';
-    $('tabAll').hidden = !PEOPLE[me];
-    $('add').hidden = me !== 'owner';
     loaded.list = true;
     refresh();
     draw();
@@ -243,7 +249,7 @@ function draw() {
   $('tabAll').classList.toggle('on', tab === 'all');
   $('tabSel').classList.toggle('on', tab === 'sel');
   if (!loaded.list || !loaded.sister || !loaded.brother) return void ($('main').textContent = 'Loading…');
-  if (!names.length) return void ($('main').textContent = 'No photos added yet.');
+  if (!names.length) return void ($('main').textContent = me === 'owner' ? 'No photos yet. Press Change Drive link to add them.' : 'The photos are not ready yet. They will appear here by themselves.');
   if (tab === 'all') {
     shown = names;
     const g = el('div', 'grid');
@@ -300,7 +306,6 @@ $('tabSel').onclick = () => { tab = 'sel'; draw(); scrollTo(0, 0); };
 $('add').onclick = () => {
   $('source').hidden = !$('source').hidden;
   $('link').value = list.folder ? 'https://drive.google.com/drive/folders/' + list.folder : '';
-  for (const who in PEOPLE) $(who + 'Name').value = Object.keys(list.roles || {}).find(n => list.roles[n] === who) || '';
 };
 
 // Lists a folder that is shared by link. The key cannot read private Drive files.
@@ -329,9 +334,7 @@ $('source').onsubmit = async ev => {
   ev.preventDefault();
   $('error').textContent = '';
   const folder = $('link').value.match(/^https:\/\/drive\.google\.com\/.*folders\/([\w-]{10,})/)?.[1];
-  const [sister, brother] = ['sister', 'brother'].map(w => $(w + 'Name').value.trim().toLowerCase());
   if (!folder) return void ($('error').textContent = 'That is not a Google Drive folder link.');
-  if (sister === brother) return void ($('error').textContent = 'The two usernames must be different.');
   $('update').disabled = true;
   $('update').textContent = 'Updating…';
   try {
@@ -339,7 +342,7 @@ $('source').onsubmit = async ev => {
     const count = Object.keys(photos).length;
     if (!count) $('error').textContent = 'No photos found, so nothing was changed. Share the folder as "Anyone with the link" and try again.';
     else {
-      await F.setDoc(F.doc(db, 'meta', 'list'), { photos, folder, roles: { [sister]: 'sister', ...(brother && { [brother]: 'brother' }) } });
+      await F.setDoc(F.doc(db, 'meta', 'list'), { photos, folder });
       $('source').hidden = true;
       $('status').textContent = `${count} photos loaded`;
     }

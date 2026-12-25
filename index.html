@@ -20,6 +20,7 @@
   #login { max-width:340px; margin:14vh auto 0; padding:0 20px; display:grid; gap:14px; }
   #source { max-width:520px; padding:16px; display:grid; gap:14px; }
   #source p { margin:0; color:var(--soft); }
+  #login p { margin:10px 0 0; color:var(--soft); }
   #login label, #source label { display:grid; gap:4px; }
   #login input, #source input { height:48px; padding:0 12px; border:1px solid var(--soft); border-radius:8px; background:var(--paper); color:var(--ink); }
   #login .check { display:flex; align-items:center; gap:10px; }
@@ -50,10 +51,12 @@
 <body>
 <form id="login" hidden>
   <h1>Wedding photos</h1>
+  <button class="main" type="button" id="google">Sign in with Google</button>
+  <p>Or use a website password:</p>
   <label>Username or email <input id="user" autocomplete="username" autocapitalize="none" required></label>
   <label>Password <input id="pass" type="password" autocomplete="current-password" required></label>
   <label class="check"><input id="peek" type="checkbox"> Show password</label>
-  <button class="main">Sign in</button>
+  <button>Sign in</button>
 </form>
 <header id="top" hidden>
   <button id="tabAll" hidden>All photos</button>
@@ -116,6 +119,19 @@ const fail = e => {
     : 'Something went wrong: ' + (e.code || e.message);
 };
 
+$('google').onclick = async () => {
+  $('error').textContent = '';
+  const google = new A.GoogleAuthProvider();
+  google.setCustomParameters({ prompt: 'select_account' });
+  try { await A.signInWithPopup(auth, google); }
+  catch (e) {
+    if (['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(e.code)) return;
+    if (e.code === 'auth/popup-blocked') $('error').textContent = 'Your browser blocked the Google window. Allow pop-ups for this site and try again.';
+    else if (e.code === 'auth/admin-restricted-operation') $('error').textContent = 'This Google account is not allowed here. Choose the account that was added for you.';
+    else if (e.code === 'auth/network-request-failed') fail({ code: 'unavailable' });
+    else fail(e);
+  }
+};
 $('peek').onchange = () => { $('pass').type = $('peek').checked ? 'text' : 'password'; };
 $('login').onsubmit = async ev => {
   ev.preventDefault();

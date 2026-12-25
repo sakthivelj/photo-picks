@@ -121,7 +121,7 @@ main h2 { font-size:1.6rem; } main h3 { font-size:1.05rem; }
 @media (max-width:600px) {
   .say p:last-child { font-size:1rem; }
   header { gap:6px 8px; padding:6px 10px; } header button { padding:0 12px; }
-  #title { flex:1; font-size:1.05rem; } #status { order:1; flex:1 1 55%; margin:0; font-size:.8rem; } #status:empty { display:none; } #who { order:1; flex:1 1 38%; font-size:.8rem; text-align:right; } #status:empty + #who { flex-basis:100%; text-align:left; }
+  #title { flex:1 1 30%; font-size:1.05rem; } #home[hidden] + #title { flex-basis:50%; } #status { order:1; flex:1 1 55%; margin:0; font-size:.8rem; } #status:empty { display:none; } #who { order:1; flex:1 1 38%; font-size:.8rem; text-align:right; } #status:empty + #who { flex-basis:100%; text-align:left; }
   .bar { position:static; } .bar button { flex:1; white-space:nowrap; padding:0 10px; } .choose { flex-basis:100% !important; }
   .grid { grid-template-columns:1fr 1fr; gap:10px; }
   .open { aspect-ratio:1; } .open img { object-fit:cover; }

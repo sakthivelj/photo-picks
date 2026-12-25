@@ -272,7 +272,7 @@ function profile() {
   const name = Object.assign(el('input'), { value: myName(), placeholder: 'Your name', maxLength: 60, ariaLabel: 'Your name', id: 'myName' });
   name.onblur = () => setTimeout(() => { if (!eventId) draw(); });
   name.onchange = async () => {
-    try { await A.updateProfile(auth.currentUser, { displayName: name.value.trim() }); $('who').textContent = myName() || user; say('Name saved'); if (!eventId) draw(); } catch (e) { fail(e); }
+    try { await A.updateProfile(auth.currentUser, { displayName: name.value.trim() }); $('who').textContent = myName() || user; say('Name saved'); name.blur(); if (!eventId) draw(); } catch (e) { fail(e); }
   };
   return el('section', 'panel profile', '', avatar(), el('div', '', '', name, el('small', '', user)), ...faceButtons());
 }

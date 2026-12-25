@@ -35,7 +35,7 @@
 
 <header id="top" hidden>
   <img src="logo.svg" alt="Maalai" width="40" height="40">
-  <button id="home">My events</button>
+  <button id="home">Home</button>
   <strong id="title"></strong>
   <span id="status" role="status"></span>
   <span id="who"></span>
@@ -60,9 +60,18 @@
       <button type="button" id="more" aria-label="One person more">+</button>
     </div>
     <div id="people"></div>
+    <datalist id="known"></datalist>
     <p id="eventError" role="alert"></p>
     <div class="row"><button class="main" id="save">Create and invite</button><button type="button" id="cancel">Cancel</button></div>
   </form>
+</dialog>
+
+<dialog id="scanner" aria-labelledby="scanTitle">
+  <h2 id="scanTitle">Scan my face</h2>
+  <p class="help">Look straight, then left, then right. The picture and the face map stay on this device. They are not uploaded, and signing out deletes them.</p>
+  <div id="scanView" hidden><video id="scanVideo" playsinline muted></video><progress id="scanDone" max="1" value="0" aria-label="Scan progress"></progress><p id="scanText" role="status"></p></div>
+  <p id="scanNote" role="alert"></p>
+  <div class="row"><button type="button" class="main" id="scanStart">Open camera</button><label class="file">Use a photo of me<input id="scanPhoto" type="file" accept="image/*"></label><button type="button" id="scanCancel">Cancel</button></div>
 </dialog>
 
 <dialog id="viewer" aria-label="Photo">

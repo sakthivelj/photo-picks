@@ -1,5 +1,6 @@
 import { firebaseConfig, driveScript } from './config.js';
 import { groups } from './groups.js';
+import * as Face from './face.js';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
 
@@ -25,7 +26,7 @@ let user, uid, leaving = false;
 const lists = {};             // events I run, events I am invited to: Map of id -> event
 const picks = new Map();      // event id -> { email: { ids, done, pending } }
 const stopPicks = new Map(), onServer = new Set();
-let eventId = params.get('e') || '', tab = '', autoOpened = false;
+let eventId = params.get('e') || '', tab = '';
 let part = null; // the section shown; null means all of them
 let ids = {}, names = [], shown = [], order = [], current;
 const cards = new Map(), bigs = new Map();
@@ -113,7 +114,7 @@ A.onAuthStateChanged(auth, u => {
   user = u.email.toLowerCase();
   uid = u.uid;
   $('pass').value = '';
-  $('who').textContent = user;
+  $('who').textContent = myName() || user;
   if (!u.emailVerified) return askToConfirm(u);
   const events = F.collection(db, 'events');
   watch('mine', F.query(events, F.where('owner', '==', uid)));
@@ -149,9 +150,6 @@ function watch(key, query) {
     const all = new Set([...lists.mine.keys(), ...lists.invited.keys()]);
     for (const [id, stop] of stopPicks) if (!all.has(id)) { stop(); stopPicks.delete(id); picks.delete(id); }
     for (const id of all) if (!stopPicks.has(id) && onServer.has(id)) watchPicks(id);
-    // A client with one wedding goes straight to its photos.
-    if (!autoOpened && !eventId && !lists.mine.size && lists.invited.size === 1) eventId = [...lists.invited.keys()][0];
-    autoOpened = true;
     readPhotos();
     draw();
   }, fail);
@@ -174,6 +172,7 @@ function readPhotos() {
 }
 function openEvent(id) {
   eventId = id;
+  hunt = null;
   tab = '';
   part = null;
   cards.clear();
@@ -203,12 +202,13 @@ function draw() {
   if (!eventId) return drawHome();
   if (!e) return void $('main').replaceChildren(el('div', 'empty', '', el('p', '', `This event is not shared with ${user}. Ask your photographer which email they used.`)));
   if (!picks.has(eventId)) return void ($('main').textContent = 'Loading…');
+  seen(eventId);
   tab ||= runs(e) || mine().done ? 'sel' : 'all';
   const bar = el('div', 'bar');
   if (canPick()) bar.append(chooseButton());
-  for (const [key, text] of [['all', 'All photos'], ['sel', runs(e) ? 'Final list' : 'Selected photos']])
+  for (const [key, text] of [['all', 'All photos'], ['sel', runs(e) ? 'Final list' : 'Selected photos'], ['me', 'Photos of me']])
     bar.append(button(text, () => { tab = key; draw(); }, tab === key ? 'on' : ''));
-  $('main').replaceChildren(el('div', '', ''), bar, ...(tab === 'all' ? [...partButtons(), all()] : selected(e)));
+  $('main').replaceChildren(el('div', '', ''), bar, ...(tab === 'all' ? [...partButtons(), all()] : tab === 'me' ? [...partButtons(), ...photosOfMe()] : selected(e)));
   $('main').firstChild.id = 'panels';
   drawPanels();
   marks();
@@ -237,23 +237,171 @@ function selected(e) {
 }
 
 function drawHome() {
+  if (document.activeElement?.id === 'myName') return; // do not wipe a name being typed; leaving the box redraws
   const tile = (id, e) => {
     const done = e.people.filter(p => pickOf(id, p).done).length, my = pickOf(id, user);
     const state = runs(e) ? (done === e.people.length ? 'All final selections received' : `${done} of ${e.people.length} sent their final selection`)
       : my.done ? 'You sent your final selection' : `${chosen(e, user, id)} selected so far`;
     const b = button('', () => openEvent(id), 'event');
-    b.append(el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', (runs(e) ? done === e.people.length : my.done) ? 'done' : '', state));
+    b.append(...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', (runs(e) ? done === e.people.length : my.done) ? 'done' : '', state));
     return b;
   };
   const tiles = map => el('div', 'events', '', ...[...map].sort((a, b) => a[1].title.localeCompare(b[1].title)).map(([id, e]) => tile(id, e)));
   const invited = new Map([...lists.invited].filter(([, e]) => !runs(e)));
   const make = button('New event', () => edit(), 'main');
-  $('main').replaceChildren(...(invited.size ? [el('div', 'head', '', el('h2', '', 'Photos to choose')), tiles(invited)] : []),
+  $('main').replaceChildren(profile(), ...(invited.size ? [el('div', 'head', '', el('h2', '', 'You are invited to choose')), tiles(invited)] : []),
     ...(lists.mine.size ? [el('div', 'head', '', el('h2', '', 'My events'), make), tiles(lists.mine)]
       : [el('div', 'empty', '', el('h2', '', 'Create your first event'),
           el('p', '', 'Add a wedding, link its Google Drive folder, and invite the people who will choose the photos.'), make,
           ...(invited.size ? [] : [el('p', 'help', `Waiting for photos to choose? Ask your photographer to invite ${user}.`)]))]));
 }
+
+// ---------- My profile ----------
+// The name belongs to the login, so it is the same in every event. The face stays on this device only.
+const myName = () => auth.currentUser?.displayName || '';
+const read = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+const write = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage is off */ } };
+const myFace = () => read('face:' + uid);
+const wasSeen = id => !!read('seen:' + uid)?.includes(id);
+function seen(id) { if (!wasSeen(id)) write('seen:' + uid, [...read('seen:' + uid) || [], id]); }
+function avatar() {
+  const face = myFace();
+  return face ? Object.assign(el('img', 'avatar'), { src: face.picture, alt: 'My face' }) : el('span', 'avatar', (myName() || user)[0].toUpperCase());
+}
+function profile() {
+  const name = Object.assign(el('input'), { value: myName(), placeholder: 'Your name', maxLength: 60, ariaLabel: 'Your name', id: 'myName' });
+  name.onblur = () => setTimeout(() => { if (!eventId) draw(); });
+  name.onchange = async () => {
+    try { await A.updateProfile(auth.currentUser, { displayName: name.value.trim() }); $('who').textContent = myName() || user; say('Name saved'); if (!eventId) draw(); } catch (e) { fail(e); }
+  };
+  return el('section', 'panel profile', '', avatar(), el('div', '', '', name, el('small', '', user)), ...faceButtons());
+}
+function faceButtons() {
+  return myFace() ? [button('Scan again', scan), button('Delete my face', () => { localStorage.removeItem('face:' + uid); hunt = null; draw(); })] : [button('Scan my face', scan)];
+}
+
+// ---------- Photos of me ----------
+let hunt; // { far: photo id -> how different its closest face is from mine, running, failed }
+function photosOfMe() {
+  shown = [];
+  const face = myFace();
+  if (!face) return [el('div', 'empty', '', el('h2', '', 'Find photos of you'),
+    el('p', '', 'Scan your face once, and this page finds the photos you are in.'),
+    el('p', 'help', 'Your camera picture and face map stay on this device. They are not uploaded.'), button('Scan my face', scan, 'main'))];
+  if (!hunt) {
+    const h = hunt = { far: new Map(), running: false, failed: 0 };
+    Face.kept(Object.values(ids)).then(known => { for (const [id, faces] of known) h.far.set(id, Face.closest(faces, face.maps)); }, console.error)
+      .then(() => { h.ready = true; if (h === hunt && tab === 'me') draw(); });
+  }
+  if (!hunt.ready) return [el('p', 'help', 'Loading…')];
+  const all = inPart(), left = all.filter(n => !hunt.far.has(ids[n])).length, how = n => hunt.far.get(ids[n]) ?? 9;
+  // In the order they were found while searching, so photos do not jump about. Best match first at the end.
+  const place = new Map([...hunt.far.keys()].map((id, i) => [id, i]));
+  const found = all.filter(n => how(n) < Face.MAYBE).sort((a, b) => hunt.running ? place.get(ids[a]) - place.get(ids[b]) : how(a) - how(b));
+  const sure = found.filter(n => how(n) < Face.SURE), maybe = found.filter(n => how(n) >= Face.SURE);
+  shown = [...sure, ...maybe];
+  const line = Object.assign(el('p', 'help'), { id: 'hunt' });
+  const go = hunt.running ? button('Stop', () => { hunt.running = false; draw(); }) : left ? button(left === all.length ? `Search ${left} photos` : `Search the other ${left} photos`, search, 'main') : null;
+  setTimeout(huntLine);
+  return [el('div', 'panel profile', '', avatar(), el('div', '', '', el('h2', '', myName() || 'My face'), line), ...(go ? [go] : []), ...(hunt.running ? [] : faceButtons())),
+    ...[[sure, 'Photos of you'], [maybe, 'Maybe you']].filter(([list]) => list.length).map(([list, title]) => el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${list.length})`)), el('div', 'grid', '', ...list.map(card))))];
+}
+function huntLine() {
+  if (!$('hunt') || !hunt) return;
+  const all = inPart(), done = all.filter(n => hunt.far.has(ids[n])).length;
+  $('hunt').textContent = (hunt.running ? hunt.started ? `Looked at ${done} of ${all.length} photos. Keep this page open.` : 'Getting ready. The first time takes up to a minute.'
+    : done === all.length ? shown.length ? 'All photos searched, best match first.' : 'All photos searched, but you were not found. Scan again in good light, without glasses.'
+    : `${done ? done + ' photos searched so far. ' : ''}Searching the rest downloads about ${Math.ceil((all.length - done) * .07) + (done ? 0 : 13)} MB, so use Wi-Fi. It is only needed once.`)
+    + (hunt.failed && !hunt.running ? ` ${hunt.failed} photos could not be read. Search again to retry them.` : '');
+}
+// A copy of the photo that the page may read. The ones on screen may only be shown.
+async function readable(id) {
+  const from = eventId, secret = event().private;
+  for (let tries = 0; tries < 4 && from === eventId; tries++) {
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = secret ? (await script({ action: 'photos', event: from, ids: [id], large: true })).photos[id] : sources[(tries + 1) % 2](encodeURIComponent(id), 1200);
+      await img.decode();
+      return img;
+    } catch { await new Promise(r => setTimeout(r, 500 * 2 ** tries)); }
+  }
+  return null;
+}
+async function search() {
+  const h = hunt, maps = myFace().maps, todo = inPart().map(n => ids[n]).filter(id => !h.far.has(id));
+  const run = {}; // tells this search from one started again after Stop
+  Object.assign(h, { run, running: true, started: false, failed: 0 });
+  draw();
+  const go = () => h === hunt && h.run === run && h.running;
+  try {
+    await Face.load();
+    await Promise.all(Array.from({ length: 4 }, async () => { // downloads overlap, so the search does not wait for each one
+      for (let id; go() && (id = todo.shift());) {
+        const img = await readable(id);
+        if (!go()) return;
+        if (!img) { h.failed++; continue; }
+        const faces = await Face.facesIn(img);
+        Face.keep(id, faces).catch(console.error);
+        h.started = true;
+        h.far.set(id, Face.closest(faces, maps));
+        if (h !== hunt || tab !== 'me') continue;
+        if (h.far.get(id) < Face.MAYBE) draw(); else huntLine();
+      }
+    }));
+  } catch (e) { console.error(e); if (h === hunt) $('error').textContent = 'The face search could not start or was interrupted. Check your connection and try again.'; }
+  if (h.run !== run) return;
+  h.running = false;
+  if (h === hunt && tab === 'me') draw();
+}
+
+// The scan window: camera first, or one photo when there is no camera.
+let scanning = 0;
+function scan() {
+  $('scanNote').textContent = '';
+  $('scanStart').hidden = false;
+  $('scanView').hidden = true;
+  $('scanner').showModal();
+}
+function saveFace(face) {
+  write('face:' + uid, face);
+  hunt = null;
+  $('scanner').close();
+  say('Your face is saved on this device');
+  draw();
+}
+$('scanStart').onclick = async () => {
+  const mine = ++scanning, video = $('scanVideo');
+  $('scanNote').textContent = '';
+  $('scanStart').hidden = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 } } });
+    video.srcObject = stream;
+    $('scanView').hidden = false;
+    $('scanText').textContent = 'Getting ready. The first time takes up to a minute.';
+    $('scanDone').value = 0;
+    await video.play();
+    const face = await Face.fromCamera(video, (text, part) => { $('scanText').textContent = text; $('scanDone').value = part; }, () => mine !== scanning);
+    if (face) saveFace(face);
+  } catch (e) {
+    console.error(e);
+    if (mine === scanning) $('scanNote').textContent = e.name === 'NotAllowedError' ? 'The camera is blocked. Allow it in your browser, or use a photo of you.'
+      : e.name === 'NotFoundError' || !navigator.mediaDevices ? 'No camera found. Use a photo of you instead.' : 'The scan could not start. Try again, or use a photo of you.';
+  }
+  stream?.getTracks().forEach(t => t.stop()); // the camera light goes off
+  if (mine === scanning) { $('scanView').hidden = true; $('scanStart').hidden = false; }
+};
+$('scanPhoto').onchange = async ev => {
+  const file = ev.target.files[0], mine = ++scanning;
+  ev.target.value = '';
+  if (!file) return;
+  $('scanNote').textContent = 'Looking for your face…';
+  try { const face = await Face.fromPhoto(file); if (mine === scanning) saveFace(face); }
+  catch (e) { console.error(e); $('scanNote').textContent = e.say || 'That photo could not be read. Try another one.'; }
+};
+$('scanCancel').onclick = () => $('scanner').close();
+$('scanner').onclose = () => { scanning++; };
 
 // The part above the photos: progress for the photographer, sending for a guest.
 function drawPanels() {
@@ -574,7 +722,9 @@ function rows(n) {
   while (box.children.length < n) {
     const i = box.children.length + 1;
     const name = Object.assign(el('input'), { placeholder: 'Name, such as Bride', maxLength: 60, ariaLabel: `Name of person ${i}` });
-    const email = Object.assign(el('input'), { type: 'email', required: true, placeholder: 'Email', ariaLabel: `Email of person ${i}` });
+    const email = Object.assign(el('input'), { type: 'email', required: true, autocomplete: 'off', placeholder: 'Email', ariaLabel: `Email of person ${i}` });
+    email.setAttribute('list', 'known');
+    email.onchange = () => { name.value ||= known.get(email.value.trim().toLowerCase()) || ''; };
     box.append(el('fieldset', '', '', el('legend', '', `Person ${i}`), name, email));
   }
   $('count').value = n;
@@ -584,8 +734,12 @@ function rows(n) {
 $('fewer').onclick = () => rows($('people').children.length - 1);
 $('more').onclick = () => rows($('people').children.length + 1);
 $('cancel').onclick = () => $('editor').close();
+const known = new Map(); // people from earlier events, offered again
 function edit(id = '') {
   editing = id;
+  known.clear();
+  for (const e of lists.mine.values()) for (const p of e.people) known.set(p, e.labels[p] || known.get(p) || '');
+  $('known').replaceChildren(...[...known].map(([value, label]) => Object.assign(el('option'), { value, label })));
   const e = id && event();
   $('event').reset();
   $('eventError').textContent = '';
@@ -641,8 +795,9 @@ $('out').onclick = async () => {
   if (saving()) return void ($('error').textContent = 'Still saving. Wait until it finishes, then sign out.');
   try {
     leaving = true;
-    for (const key of Object.keys(localStorage)) if (key.startsWith('last:')) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (/^(last|face|seen):/.test(key)) localStorage.removeItem(key);
     $('main').replaceChildren();
+    await Promise.race([Face.forgetPhotos().catch(console.error), new Promise(r => setTimeout(r, 2000))]);
     await A.signOut(auth);
     await F.terminate(db);
     // Remove the photo list and selections from this device. Another open tab can block this, so do not wait forever.

@@ -83,6 +83,17 @@ main h2 { font-size:1.6rem; } main h3 { font-size:1.05rem; }
 .info { padding:8px 10px 10px; } .name { font-size:.9rem; overflow-wrap:anywhere; }
 .marks { font-size:.85rem; color:var(--pick); font-weight:600; min-height:1.4em; } .info .pick { width:100%; }
 
+/* Profile and face scan */
+.profile { display:flex; flex-wrap:wrap; align-items:center; gap:12px 16px; } .profile > div { flex:1 1 220px; min-width:0; } .profile small { color:var(--soft); overflow-wrap:anywhere; } .profile input { max-width:340px; display:block; margin-bottom:4px; }
+.avatar { width:72px; height:72px; flex:none; border-radius:50%; object-fit:cover; background:#ffd84a; border:3px solid var(--marigold); display:grid; place-items:center; font:2rem var(--display); color:var(--maroon); }
+.event .new { justify-self:start; padding:1px 10px; border-radius:10px; background:var(--kumkum); color:#fff; font-size:.85rem; font-weight:600; }
+#scanner { width:min(460px,calc(100% - 24px)); border:0; border-radius:18px; padding:24px; color:var(--ink); background:var(--paper); }
+#scanner[open] { display:grid; gap:14px; } #scanner::backdrop { background:#6d0f3099; }
+#scanView { display:grid; gap:10px; justify-items:center; }
+#scanVideo { width:min(260px,70vw); aspect-ratio:3/4; object-fit:cover; border-radius:50%; border:5px solid var(--marigold); transform:scaleX(-1); background:#2a0915; } /* mirrored, like a mirror */
+#scanDone { width:100%; accent-color:var(--pick); } #scanText { font-size:1.15rem; font-weight:600; text-align:center; min-height:2lh; }
+.file { display:flex; align-items:center; min-height:44px; padding:0 16px; border:1px solid var(--line); border-radius:10px; cursor:pointer; position:relative; } .file input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; } .file:focus-within { outline:3px solid var(--marigold); outline-offset:2px; }
+
 #editor { width:min(560px,calc(100% - 24px)); max-height:calc(100dvh - 24px); border:0; border-radius:18px; padding:24px; color:var(--ink); background:var(--paper); }
 #editor::backdrop { background:#6d0f3099; }
 #event { display:grid; gap:16px; } #event h2 { font-size:1.6rem; } #folderPart { display:grid; gap:6px; }

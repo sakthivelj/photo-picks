@@ -27,6 +27,7 @@
   #login .check input { width:22px; height:22px; }
   header { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px; background:var(--bg); border-bottom:1px solid var(--line); }
   #status { margin-left:auto; color:var(--soft); }
+  #who { color:var(--soft); overflow-wrap:anywhere; }
   #error { color:var(--bad); margin:0; padding:0 16px; } #error:not(:empty) { padding:10px 16px; }
   main { padding:16px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap:14px; margin:12px 0 32px; }
@@ -63,6 +64,7 @@
   <button id="tabSel">Selected photos</button>
   <button id="add" hidden>Change Drive link</button>
   <span id="status" role="status"></span>
+  <span id="who"></span>
   <button id="out">Sign out</button>
 </header>
 <p id="error" role="alert"></p>
@@ -163,6 +165,7 @@ A.onAuthStateChanged(auth, async u => {
   $('top').hidden = !u;
   if (!u) { if (user && !leaving) location.reload(); return; } // signed out in another tab
   user = u.email;
+  $('who').textContent = 'Signed in as ' + user.replace('@wedding.example', '');
   $('main').textContent = 'Loading…';
   try { me = await findRole(); } catch (e) { $('main').textContent = ''; return fail(e); }
   if (!PEOPLE[me]) tab = 'sel';

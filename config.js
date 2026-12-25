@@ -6,4 +6,4 @@ export const firebaseConfig = {
   appId: '1:802957776009:web:000b3fdd301855c45ea258',
 };
 // Web app URL of drive-script/Code.gs (ends in /exec). Private albums need it.
-export const driveScript = '';
+export const driveScript = 'https://script.google.com/macros/s/AKfycbzcGpU-s7jrCRwMScTjTbEsIi4xJAdJTuYN2GU514tRxbiAdvPb9LS1ElSAVFQYqOV5Mw/exec';

@@ -68,11 +68,26 @@
 
 <dialog id="scanner" aria-labelledby="scanTitle">
   <h2 id="scanTitle">Scan my face</h2>
-  <p class="help">The picture and the face map stay on this device. They are not uploaded, and signing out deletes them.</p>
-  <div id="scanView" hidden><video id="scanVideo" playsinline muted></video><progress id="scanDone" max="1" value="0" aria-label="Scan progress"></progress><p id="scanText" role="status"></p></div>
+  <div id="scanIntro">
+    <ul><li>Stand in good light, facing a window or lamp</li><li>Take off sunglasses, cap or mask</li><li>Only you in the picture, phone at eye level</li></ul>
+  </div>
+  <div id="scanView" hidden>
+    <div class="oval">
+      <video id="scanVideo" playsinline muted></video>
+      <svg viewBox="0 0 300 400" aria-hidden="true"><path data-ring="straight" d="M88 27A142 192 0 0 1 212 27"/><path data-ring="left" d="M88 373A142 192 0 0 1 71 41"/><path data-ring="right" d="M229 41A142 192 0 0 1 212 373"/></svg>
+      <span class="arrow toLeft" aria-hidden="true">‹‹</span><span class="arrow toRight" aria-hidden="true">››</span><span class="tick" aria-hidden="true">✓</span>
+    </div>
+    <div class="turnBar" aria-hidden="true"><i class="zone"></i><i class="needle"></i></div>
+  </div>
+  <div id="scanGuide">
+    <svg viewBox="0 0 100 110" aria-hidden="true"><path d="M18 60q-4-52 32-52t32 52v26H18z" fill="#4a2331"/><path d="M34 84h32v26H34z" fill="#dfa074"/><g class="head"><ellipse cx="50" cy="54" rx="27" ry="35" fill="#f4bd90"/><path d="M23 48q2-32 27-32t27 32q-12-16-27-17-15 1-27 17z" fill="#4a2331"/><g class="look"><circle cx="39" cy="54" r="3.500" fill="#3a1220"/><circle cx="61" cy="54" r="3.500" fill="#3a1220"/><path d="M50 55l-3 11h6" fill="none" stroke="#b8724a" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/><path d="M41 75q9 7 18 0" fill="none" stroke="#b3123f" stroke-width="3" stroke-linecap="round"/><circle cx="50" cy="40" r="2.300" fill="#b3123f"/></g></g></svg>
+    <p id="scanText" role="status"></p>
+  </div>
+  <ol id="scanSteps"><li data-step="straight">Straight</li><li data-step="left">Left</li><li data-step="right">Right</li></ol>
   <p id="scanNote" role="alert"></p>
   <div id="scanFaces"></div>
   <div class="row"><button type="button" class="main" id="scanStart">Open camera</button><button type="button" id="scanPoint">Choose from these photos</button><label class="file" id="scanFile">Use a photo of me<input id="scanPhoto" type="file" accept="image/*"></label><button type="button" id="scanCancel">Cancel</button></div>
+  <p class="help">Your picture and face map stay on this device. They are not uploaded, and signing out deletes them.</p>
 </dialog>
 
 <dialog id="viewer" aria-label="Photo">

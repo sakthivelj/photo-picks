@@ -262,7 +262,7 @@ function drawHome() {
 const myName = () => auth.currentUser?.displayName || '';
 const read = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const write = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage is off */ } };
-const myFace = () => read('face:' + uid);
+const myFace = () => read('face2:' + uid);
 const wasSeen = id => !!read('seen:' + uid)?.includes(id);
 function seen(id) { if (!wasSeen(id)) write('seen:' + uid, [...read('seen:' + uid) || [], id]); }
 function avatar() {
@@ -278,7 +278,7 @@ function profile() {
   return el('section', 'panel profile', '', avatar(), el('div', '', '', name, el('small', '', user)), ...faceButtons());
 }
 function faceButtons() {
-  return myFace() ? [button('Scan again', scan), button('Delete my face', () => { localStorage.removeItem('face:' + uid); hunt = null; draw(); })] : [button('Scan my face', scan)];
+  return myFace() ? [button('Scan again', scan), button('Delete my face', () => { localStorage.removeItem('face2:' + uid); hunt = null; draw(); })] : [button('Scan my face', scan)];
 }
 
 // ---------- Photos of me ----------
@@ -296,7 +296,7 @@ function photosOfMe() {
       .then(() => { h.ready = true; if (h === hunt && tab === 'me') draw(); });
   }
   if (!hunt.ready) return [el('p', 'help', 'Loading…')];
-  const all = inPart(), left = all.filter(n => !hunt.far.has(ids[n])).length, how = n => hunt.far.get(ids[n]) ?? 9;
+  const all = inPart(), left = all.filter(n => !hunt.far.has(ids[n])).length, no = new Set(read('not:' + uid)), how = n => no.has(ids[n]) ? 9 : hunt.far.get(ids[n]) ?? 9;
   // In the order they were found while searching, so photos do not jump about. Best match first at the end.
   const place = new Map([...hunt.far.keys()].map((id, i) => [id, i]));
   const found = all.filter(n => how(n) < Face.MAYBE).sort((a, b) => hunt.running ? place.get(ids[a]) - place.get(ids[b]) : how(a) - how(b));
@@ -306,39 +306,48 @@ function photosOfMe() {
   const go = hunt.running ? button('Stop', () => { hunt.running = false; draw(); }) : left ? button(left === all.length ? `Search ${left} photos` : `Search the other ${left} photos`, search, 'main') : null;
   setTimeout(huntLine);
   return [el('div', 'panel profile', '', avatar(), el('div', '', '', el('h2', '', myName() || 'My face'), line), ...(go ? [go] : []), ...(hunt.running ? [] : faceButtons())),
-    ...[[sure, 'Photos of you'], [maybe, 'Maybe you']].filter(([list]) => list.length).map(([list, title]) => el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${list.length})`)), el('div', 'grid', '', ...list.map(card))))];
+    ...[[sure, 'Photos of you'], [maybe, 'Maybe you']].filter(([list]) => list.length).map(([list, title]) => el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${list.length})`)), el('div', 'grid', '', ...list.map(n => el('div', '', '', card(n), el('div', 'verdict', '', ...(list === maybe ? [button('Yes, me', () => thatIsMe(n))] : []), button('Not me', () => { write('not:' + uid, [...no, ids[n]]); draw(); })))))))];
+}
+// Someone who confirms a photo teaches the search what they look like in it.
+async function thatIsMe(name) {
+  const face = myFace(), faces = (await Face.kept([ids[name]])).get(ids[name]);
+  if (!faces?.length) return;
+  face.maps = [...face.maps, Face.plain(Face.mostLike(faces, face.maps))].slice(-24);
+  write('face2:' + uid, face);
+  const known = await Face.kept([...hunt.far.keys()]);
+  for (const [id, f] of known) hunt.far.set(id, Face.closest(f, face.maps));
+  draw();
 }
 function huntLine() {
   if (!$('hunt') || !hunt) return;
   const all = inPart(), done = all.filter(n => hunt.far.has(ids[n])).length;
   $('hunt').textContent = (hunt.running ? hunt.started ? `Looked at ${done} of ${all.length} photos. Keep this page open.` : 'Getting ready. The first time takes up to a minute.'
     : done === all.length ? shown.length ? 'All photos searched, best match first.' : 'All photos searched, but you were not found. Scan again in good light, without glasses.'
-    : `${done ? done + ' photos searched so far. ' : ''}Searching the rest downloads about ${Math.ceil((all.length - done) * .07) + (done ? 0 : 13)} MB, so use Wi-Fi. It is only needed once.`)
+    : `${done ? done + ' photos searched so far. ' : ''}Searching the rest downloads about ${Math.ceil((all.length - done) * .095) + (done ? 0 : 25)} MB, so use Wi-Fi. It is only needed once.`)
     + (hunt.failed && !hunt.running ? ` ${hunt.failed} photos could not be read. Search again to retry them.` : '');
 }
-// A copy of the photo that the page may read. The ones on screen may only be shown.
+// A copy of the photo that the page may read; the ones on screen may only be shown.
+// This lighter format finds as many faces as the full one, with a third of the download.
+const light = [id => `https://lh3.googleusercontent.com/d/${id}=w1200-rw-l50`, id => sources[0](id, 1200)];
 async function readable(id) {
   const from = eventId, secret = event().private;
   for (let tries = 0; tries < 4 && from === eventId; tries++) {
     try {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.src = secret ? (await script({ action: 'photos', event: from, ids: [id], large: true })).photos[id] : sources[(tries + 1) % 2](encodeURIComponent(id), 1200);
-      await img.decode();
-      return img;
+      const res = await fetch(secret ? (await script({ action: 'photos', event: from, ids: [id], large: true })).photos[id] : light[tries % 2](encodeURIComponent(id)));
+      if (!res.ok) throw new Error(res.status);
+      return await createImageBitmap(await res.blob());
     } catch { await new Promise(r => setTimeout(r, 500 * 2 ** tries)); }
   }
   return null;
 }
 async function search() {
-  const h = hunt, maps = myFace().maps, todo = inPart().map(n => ids[n]).filter(id => !h.far.has(id));
+  const h = hunt, todo = inPart().map(n => ids[n]).filter(id => !h.far.has(id));
   const run = {}; // tells this search from one started again after Stop
   Object.assign(h, { run, running: true, started: false, failed: 0 });
   draw();
   const go = () => h === hunt && h.run === run && h.running;
   try {
-    await Face.load();
-    await Promise.all(Array.from({ length: 4 }, async () => { // downloads overlap, so the search does not wait for each one
+    await Promise.all(Array.from({ length: Face.HELPERS + 2 }, async () => { // downloads overlap, so the search does not wait for each one
       for (let id; go() && (id = todo.shift());) {
         const img = await readable(id);
         if (!go()) return;
@@ -346,7 +355,7 @@ async function search() {
         const faces = await Face.facesIn(img);
         Face.keep(id, faces).catch(console.error);
         h.started = true;
-        h.far.set(id, Face.closest(faces, maps));
+        h.far.set(id, Face.closest(faces, myFace()?.maps || []));
         if (h !== hunt || tab !== 'me') continue;
         if (h.far.get(id) < Face.MAYBE) draw(); else huntLine();
       }
@@ -369,32 +378,46 @@ function point() {
 async function pointAt(name) {
   const mine = ++scanning;
   scan();
+  $('scanner').classList.add('picking');
   $('scanTitle').textContent = 'Which one is you?';
   $('scanStart').hidden = $('scanFile').hidden = $('scanPoint').hidden = true;
   $('scanNote').textContent = 'Looking for faces. The first time takes up to a minute.';
   try {
     const img = await readable(ids[name]), faces = img ? await Face.choices(img) : [];
     if (mine !== scanning) return;
-    $('scanNote').textContent = !img ? 'This photo could not be read. Try another one.' : faces.length ? '' : 'No face found in this photo. Try another one.';
-    $('scanFaces').replaceChildren(...faces.map((f, i) => {
-      const b = button('', () => { pointing = false; tab = 'me'; saveFace(f); }, 'face');
-      b.append(Object.assign(el('img', 'avatar'), { src: f.picture, alt: `Face ${i + 1}` }));
-      return b;
-    }));
+    $('scanNote').textContent = !img ? 'This photo could not be read. Try another one.' : faces.length ? '' : 'No clear face found in this photo. Try another one.';
+    showFaces(faces);
   } catch (e) { console.error(e); if (mine === scanning) $('scanNote').textContent = 'The face search could not start. Check your connection and try again.'; }
 }
+function showFaces(faces) {
+  $('scanFaces').replaceChildren(...faces.map((f, i) => {
+    const b = button('', () => { if (pointing) { pointing = false; tab = 'me'; } saveFace(f); }, 'face');
+    b.append(Object.assign(el('img', 'avatar'), { src: f.picture, alt: `Face ${i + 1}` }));
+    return b;
+  }));
+}
 function scan() {
-  $('scanNote').textContent = '';
+  $('scanNote').textContent = $('scanText').textContent = '';
   $('scanTitle').textContent = 'Scan my face';
+  $('scanner').classList.remove('picking');
   $('scanFaces').replaceChildren();
   $('scanFile').hidden = false;
   $('scanPoint').hidden = !event(); // the home page has no photos to choose from
-  $('scanStart').hidden = false;
+  $('scanStart').hidden = $('scanIntro').hidden = false;
   $('scanView').hidden = true;
-  $('scanner').showModal();
+  stepTo(-1);
+  if (!$('scanner').open) $('scanner').showModal();
+}
+// Shows which way to look: -1 is the introduction, 3 is finished.
+function stepTo(n) {
+  $('scanner').dataset.step = n < 0 ? 'intro' : Face.STEPS[n]?.key || 'done';
+  Face.STEPS.forEach(({ key }, i) => {
+    for (const e of [$('scanner').querySelector(`[data-ring=${key}]`), $('scanSteps').children[i]]) { e.classList.toggle('now', i === n); e.classList.toggle('done', i < n); }
+  });
 }
 function saveFace(face) {
-  write('face:' + uid, face);
+  write('face2:' + uid, face);
+  localStorage.removeItem('not:' + uid);
   hunt = null;
   $('scanner').close();
   say('Your face is saved on this device');
@@ -403,32 +426,58 @@ function saveFace(face) {
 $('scanStart').onclick = async () => {
   const mine = ++scanning, video = $('scanVideo');
   $('scanNote').textContent = '';
-  $('scanStart').hidden = true;
+  $('scanFaces').replaceChildren();
+  $('scanStart').hidden = $('scanFile').hidden = $('scanPoint').hidden = true;
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 } } });
-    video.srcObject = stream;
-    $('scanView').hidden = false;
-    $('scanText').textContent = 'Getting ready. The first time takes up to a minute.';
-    $('scanDone').value = 0;
-    await video.play();
-    const face = await Face.fromCamera(video, (text, part) => { $('scanText').textContent = text; $('scanDone').value = part; }, () => mine !== scanning);
-    if (face) saveFace(face);
+    if (mine === scanning) {
+      video.srcObject = stream;
+      $('scanIntro').hidden = true;
+      $('scanView').hidden = false;
+      stepTo(0);
+      $('scanText').textContent = 'Getting ready. The first time takes up to a minute.';
+      await video.play();
+      let at = 0;
+      const face = await Face.fromCamera(video, ({ step, part, problem, good, turn }) => {
+        const next = step + (part === 1);
+        if (next !== at) { navigator.vibrate?.(60); stepTo(at = next); }
+        $('scanText').textContent = problem || (good ? 'Good, hold still' : Face.STEPS[Math.min(at, 2)].text);
+        $('scanView').classList.toggle('good', good);
+        // Mirrored like the video: turning left moves it left.
+        if (turn !== undefined) $('scanView').querySelector('.needle').style.left = Math.min(100, Math.max(0, (1.2 - turn) / 1.4 * 100)) + '%';
+      }, () => mine !== scanning);
+      if (face) {
+        $('scanText').textContent = 'Done. Your face is saved.';
+        await new Promise(r => setTimeout(r, 900));
+        if (mine === scanning) saveFace(face);
+      }
+    }
   } catch (e) {
     console.error(e);
-    if (mine === scanning) $('scanNote').textContent = e.name === 'NotAllowedError' ? 'The camera is blocked. Allow it in your browser, or use a photo of you.'
-      : e.name === 'NotFoundError' || !navigator.mediaDevices ? 'No camera found. Use a photo of you instead.' : 'The scan could not start. Try again, or use a photo of you.';
+    if (mine === scanning) {
+      scan();
+      $('scanNote').textContent = e.name === 'NotAllowedError' ? 'The camera is blocked. Allow it in your browser, or use a photo of you.'
+        : e.name === 'NotFoundError' || !navigator.mediaDevices ? 'No camera found. Use a photo of you instead.' : 'The scan could not start. Try again, or use a photo of you.';
+    }
   }
   stream?.getTracks().forEach(t => t.stop()); // the camera light goes off
-  if (mine === scanning) { $('scanView').hidden = true; $('scanStart').hidden = false; }
 };
 $('scanPhoto').onchange = async ev => {
   const file = ev.target.files[0], mine = ++scanning;
   ev.target.value = '';
   if (!file) return;
-  $('scanNote').textContent = 'Looking for your face…';
-  try { const face = await Face.fromPhoto(file); if (mine === scanning) saveFace(face); }
-  catch (e) { console.error(e); $('scanNote').textContent = e.say || 'That photo could not be read. Try another one.'; }
+  $('scanFaces').replaceChildren();
+  $('scanNote').textContent = 'Looking for your face. The first time takes up to a minute.';
+  try {
+    const faces = await Face.fromPhoto(file);
+    if (mine !== scanning) return;
+    if (faces.length === 1) return saveFace(faces[0]);
+    $('scanner').classList.add('picking');
+    $('scanTitle').textContent = 'Which one is you?';
+    $('scanNote').textContent = '';
+    showFaces(faces);
+  } catch (e) { console.error(e); if (mine === scanning) $('scanNote').textContent = e.say || 'That photo could not be read. Try another one.'; }
 };
 $('scanPoint').onclick = point;
 $('scanCancel').onclick = () => $('scanner').close();
@@ -828,7 +877,7 @@ $('out').onclick = async () => {
   if (saving()) return void ($('error').textContent = 'Still saving. Wait until it finishes, then sign out.');
   try {
     leaving = true;
-    for (const key of Object.keys(localStorage)) if (/^(last|face|seen):/.test(key)) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (/^(last|face|face2|seen|not):/.test(key)) localStorage.removeItem(key);
     $('main').replaceChildren();
     await Promise.race([Face.forgetPhotos().catch(console.error), new Promise(r => setTimeout(r, 2000))]);
     await A.signOut(auth);

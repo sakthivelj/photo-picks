@@ -89,11 +89,32 @@ main h2 { font-size:1.6rem; } main h3 { font-size:1.05rem; }
 .event .new { justify-self:start; padding:1px 10px; border-radius:10px; background:var(--kumkum); color:#fff; font-size:.85rem; font-weight:600; }
 #scanner { width:min(460px,calc(100% - 24px)); border:0; border-radius:18px; padding:24px; color:var(--ink); background:var(--paper); }
 #scanner[open] { display:grid; gap:14px; } #scanner::backdrop { background:#6d0f3099; }
-#scanView { display:grid; gap:10px; justify-items:center; }
-#scanVideo { width:min(260px,70vw); aspect-ratio:3/4; object-fit:cover; border-radius:50%; border:5px solid var(--marigold); transform:scaleX(-1); background:#2a0915; } /* mirrored, like a mirror */
+#scanner { max-height:calc(100dvh - 16px); overflow:auto; } #scanner h2 { text-align:center; }
+#scanIntro ul { margin:0; padding:0; list-style:none; display:grid; gap:6px; } #scanIntro li::before { content:'✓'; color:var(--pick); font-weight:700; margin-right:8px; }
+#scanView { display:grid; gap:12px; justify-items:center; }
+.oval { position:relative; width:min(270px, 66vw, 40dvh); aspect-ratio:3/4; }
+#scanVideo { position:absolute; inset:5%; width:90%; height:90%; object-fit:cover; border-radius:50%; transform:scaleX(-1); background:#2a0915; } /* mirrored, like a mirror */
+.oval svg { position:absolute; inset:0; width:100%; height:100%; } .oval path { fill:none; stroke:#ecd9a0; stroke-width:12; stroke-linecap:round; transition:stroke .25s; }
+.oval path.now { stroke:var(--marigold); animation:pulse 1s ease-in-out infinite alternate; } .oval path.done { stroke:var(--pick); }
+.arrow { position:absolute; top:50%; translate:0 -50%; font-size:4rem; line-height:1; font-weight:700; color:#fff; text-shadow:0 0 10px #000c; opacity:0; } .toLeft { left:9%; } .toRight { right:9%; }
+[data-step=left] .toLeft { opacity:1; animation:nudge .8s ease-in-out infinite alternate; --by:-12px; } [data-step=right] .toRight { opacity:1; animation:nudge .8s ease-in-out infinite alternate; --by:12px; }
+.tick { position:absolute; inset:0; margin:auto; width:96px; height:96px; border-radius:50%; display:grid; place-items:center; background:var(--pick); color:#fff; font-size:3.4rem; scale:0; transition:scale .3s; } [data-step=done] .tick { scale:1; }
+/* The needle follows the real head, so people see which way and how far to turn. */
+.turnBar { position:relative; width:min(270px,100%); height:16px; border-radius:8px; background:#f3e6bd; } .turnBar i { position:absolute; border-radius:8px; }
+.zone { top:0; bottom:0; left:36%; width:28%; background:#8fd0ae; transition:left .3s, width .3s; } [data-step=left] .zone { left:0; width:38%; } [data-step=right] .zone { left:62%; width:38%; }
+.needle { top:-5px; width:12px; height:26px; margin-left:-6px; left:50%; background:var(--kumkum); transition:left .15s linear; } .good .needle { background:var(--pick); }
+#scanGuide { display:grid; justify-items:center; gap:6px; } #scanGuide svg { width:130px; } #scanText { font-size:1.15rem; font-weight:600; text-align:center; } #scanText:empty { display:none; }
+#scanner:not([data-step=intro]) #scanGuide { grid-template-columns:64px 1fr; align-items:center; min-height:72px; } #scanner:not([data-step=intro]) #scanGuide svg { width:64px; } #scanner:not([data-step=intro]) #scanText { text-align:left; font-size:1.3rem; }
+.look { animation:showAll 6s ease-in-out infinite; } [data-step=straight] .look, [data-step=done] .look { animation:none; } [data-step=left] .look { animation:showLeft 1.8s ease-in-out infinite; } [data-step=right] .look { animation:showRight 1.8s ease-in-out infinite; }
+#scanSteps { display:flex; justify-content:center; gap:8px; margin:0; padding:0; list-style:none; } #scanSteps li { padding:3px 14px; border-radius:16px; background:#fbf0cc; color:var(--soft); font-size:.92rem; } #scanSteps .now { background:var(--marigold); color:var(--maroon); font-weight:700; } #scanSteps .done { background:var(--pick); color:#fff; } #scanSteps .done::before { content:'✓ '; }
+.picking #scanIntro, .picking #scanGuide, .picking #scanSteps { display:none; }
+@keyframes showAll { 0%,15%,100% { transform:none; } 32%,48% { transform:translateX(-12px); } 68%,84% { transform:translateX(12px); } }
+@keyframes showLeft { 0%,15% { transform:none; } 60%,100% { transform:translateX(-12px); } } @keyframes showRight { 0%,15% { transform:none; } 60%,100% { transform:translateX(12px); } }
+@keyframes nudge { to { transform:translateX(var(--by)); } } @keyframes pulse { to { stroke-width:18; } }
 #scanFaces { display:flex; flex-wrap:wrap; gap:12px; justify-content:center; } #scanFaces:empty { display:none; } .face { height:auto; padding:4px; border:0; border-radius:50%; } .face .avatar { width:92px; height:92px; } .face:hover .avatar { border-color:var(--pick); }
-#scanDone { width:100%; accent-color:var(--pick); } #scanText { font-size:1.15rem; font-weight:600; text-align:center; min-height:2lh; }
 .file { display:flex; align-items:center; min-height:44px; padding:0 16px; border:1px solid var(--line); border-radius:10px; cursor:pointer; position:relative; } .file input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; } .file:focus-within { outline:3px solid var(--marigold); outline-offset:2px; }
+
+.verdict { display:flex; gap:6px; margin-top:6px; } .verdict button { flex:1; padding:0 6px; }
 
 #editor { width:min(560px,calc(100% - 24px)); max-height:calc(100dvh - 24px); border:0; border-radius:18px; padding:24px; color:var(--ink); background:var(--paper); }
 #editor::backdrop { background:#6d0f3099; }

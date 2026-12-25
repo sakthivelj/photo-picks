@@ -9,7 +9,7 @@ holds logins, photo names and selections. Photos stay in Google Drive.
 
 - Front-page photos and pointer names: top of `film.js`. Colours and photo strength: top of `style.css`.
 - `index.html`, `style.css`, `app.js`: the site. `film.js`: the moving film on the front page (drawings, not photos).
-- `face.js`: finds a person in the photos, in the browser only. Face data is never uploaded, and signing out deletes it.
+- `face.js`, `face-worker.js`, `models/`: finds a person in the photos, in the browser only. Face data is never uploaded, and signing out deletes it.
 - `firestore.rules`: who can see and change what. `drive-script/`: reads restricted folders of the site owner's Drive.
 
 ## Photo folders

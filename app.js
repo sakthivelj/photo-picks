@@ -26,6 +26,7 @@ const lists = {};             // events I run, events I am invited to: Map of id
 const picks = new Map();      // event id -> { email: { ids, done, pending } }
 const stopPicks = new Map(), onServer = new Set();
 let eventId = params.get('e') || '', tab = '', autoOpened = false;
+let part = null; // the section shown; null means all of them
 let ids = {}, names = [], shown = [], order = [], current;
 const cards = new Map(), bigs = new Map();
 
@@ -35,6 +36,16 @@ const isGuest = e => !!e?.people.includes(user);
 const pickOf = (id, email) => picks.get(id)?.[email] || { ids: {}, done: null };
 const mine = () => pickOf(eventId, user);
 const canPick = () => isGuest(event()) && !mine().done;
+// A photo from a subfolder is named "Haldi / IMG_001.jpg"; the part before the slash is its section.
+const partOf = name => name.includes(' / ') ? name.slice(0, name.indexOf(' / ')) : '';
+const baseOf = name => name.includes(' / ') ? name.slice(name.indexOf(' / ') + 3) : name;
+const inPart = () => part === null ? names : names.filter(n => partOf(n) === part);
+function dueText(e) {
+  if (!e.due) return '';
+  const day = new Date(e.due + 'T00:00'), left = Math.round((day - new Date().setHours(0, 0, 0, 0)) / 864e5), date = day.toLocaleDateString([], { dateStyle: 'medium' });
+  return left < 0 ? `The last date was ${date}` : `Choose by ${date} (${left === 0 ? 'today' : left === 1 ? '1 day left' : left + ' days left'})`;
+}
+const isLate = e => dueText(e).startsWith('The last');
 const nameOf = (e, email) => e.labels[email] || email;
 const chosen = (e, email, id) => { const p = pickOf(id, email).ids; return Object.keys(p).filter(n => Object.hasOwn(e.photos, n)).length; };
 const day = t => t.toDate().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -164,6 +175,7 @@ function readPhotos() {
 function openEvent(id) {
   eventId = id;
   tab = '';
+  part = null;
   cards.clear();
   bigs.clear();
   $('error').textContent = '';
@@ -196,14 +208,22 @@ function draw() {
   if (canPick()) bar.append(chooseButton());
   for (const [key, text] of [['all', 'All photos'], ['sel', runs(e) ? 'Final list' : 'Selected photos']])
     bar.append(button(text, () => { tab = key; draw(); }, tab === key ? 'on' : ''));
-  $('main').replaceChildren(el('div', '', ''), bar, ...(tab === 'all' ? [all()] : selected(e)));
+  $('main').replaceChildren(el('div', '', ''), bar, ...(tab === 'all' ? [...partButtons(), all()] : selected(e)));
   $('main').firstChild.id = 'panels';
   drawPanels();
   marks();
 }
+function partButtons() {
+  const count = new Map();
+  for (const n of names) count.set(partOf(n), (count.get(partOf(n)) || 0) + 1);
+  if (part !== null && !count.has(part)) part = null;
+  if (count.size < 2) return [];
+  const one = (key, text, n) => Object.assign(button(`${text} (${n})`, () => { part = key; draw(); }, part === key ? 'on' : ''), { ariaPressed: part === key });
+  return [el('div', 'parts', '', one(null, 'All', names.length), ...[...count].map(([key, n]) => one(key, key || 'Other photos', n)))];
+}
 function all() {
-  shown = names;
-  return el('div', 'grid', '', ...names.map(card));
+  shown = inPart();
+  return el('div', 'grid', '', ...shown.map(card));
 }
 function selected(e) {
   const by = groups(names, e.people.map(p => pickOf(eventId, p).ids));
@@ -222,7 +242,7 @@ function drawHome() {
     const state = runs(e) ? (done === e.people.length ? 'All final selections received' : `${done} of ${e.people.length} sent their final selection`)
       : my.done ? 'You sent your final selection' : `${chosen(e, user, id)} selected so far`;
     const b = button('', () => openEvent(id), 'event');
-    b.append(el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), el('span', (runs(e) ? done === e.people.length : my.done) ? 'done' : '', state));
+    b.append(el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', (runs(e) ? done === e.people.length : my.done) ? 'done' : '', state));
     return b;
   };
   const tiles = map => el('div', 'events', '', ...[...map].sort((a, b) => a[1].title.localeCompare(b[1].title)).map(([id, e]) => tile(id, e)));
@@ -243,8 +263,8 @@ function drawPanels() {
   if (runs(e)) {
     const done = e.people.filter(p => pickOf(eventId, p).done).length;
     const head = el('div', 'head', '', el('h2', '', done === e.people.length ? 'Everyone has sent their final selection' : `${done} of ${e.people.length} final selections received`),
-      button('Edit people', () => edit(eventId)), button('Update photos', updatePhotos), button('Delete event', removeEvent));
-    parts.push(el('div', 'panel' + (done === e.people.length ? ' sent' : ''), '', head, ...e.people.map(p => {
+      button('Edit event', () => edit(eventId)), button('Update photos', updatePhotos), button('Delete event', removeEvent));
+    parts.push(el('div', 'panel' + (done === e.people.length ? ' sent' : ''), '', head, ...(e.due ? [el('p', isLate(e) && done < e.people.length ? 'late' : 'help', dueText(e))] : []), ...e.people.map(p => {
       const { done } = pickOf(eventId, p), n = chosen(e, p, eventId);
       const state = el('span', done ? 'done' : '', done ? `Final: ${n} photos, ${day(done)}` : n ? `Choosing, ${n} so far` : 'Not started');
       const act = done ? button('Let them change it', () => reopen(p)) : button('Send reminder', () => remind(e, p));
@@ -255,7 +275,8 @@ function drawPanels() {
     const my = mine(), n = chosen(e, user, eventId);
     $('status').textContent = notice || `${n} of ${names.length} selected · ${my.pending ? 'Saving…' : 'Saved'}`;
     if (my.done) parts.push(el('div', 'panel sent', '', el('h3', '', `Final selection sent: ${n} photos`), el('p', '', `Sent on ${day(my.done)}. To change it, ask ${e.ownerEmail} to reopen it.`)));
-    else if (n) parts.push(el('div', 'panel', '', el('div', 'head', '', el('div', '', '', el('h3', '', 'Finished choosing?'), el('p', 'help', 'Your photographer gets the final list. You cannot change it afterwards unless they reopen it.')), button(`Send final selection (${n})`, sendFinal, 'main'))));
+    else if (e.due) parts.push(el('p', isLate(e) ? 'panel late' : 'panel', dueText(e) + (isLate(e) ? '. Please send your final selection now.' : '')));
+    if (!my.done && n) parts.push(el('div', 'panel', '', el('div', 'head', '', el('div', '', '', el('h3', '', 'Finished choosing?'), el('p', 'help', 'Your photographer gets the final list. You cannot change it afterwards unless they reopen it.')), button(`Send final selection (${n})`, sendFinal, 'main'))));
   }
   box.replaceChildren(...parts);
 }
@@ -266,7 +287,7 @@ function card(name) {
   img.alt = name;
   img.loading = 'lazy';
   open.append(img);
-  const c = el('article', 'card', '', open, el('div', 'info', '', el('div', 'name', name), el('div', 'marks'), button('', () => pick(name, !mine().ids[name]), 'pick')));
+  const c = el('article', 'card', '', open, el('div', 'info', '', el('div', 'name', baseOf(name)), el('div', 'marks'), button('', () => pick(name, !mine().ids[name]), 'pick')));
   cards.set(name, c);
   load(img, name, 480);
   return c;
@@ -314,16 +335,16 @@ function remember(name) {
   if (!canPick()) return;
   try { localStorage.setItem(place(), name); } catch { /* storage is off */ }
   const b = document.querySelector('.choose');
-  if (b) b.textContent = 'Continue from ' + name;
+  if (b) b.textContent = 'Continue from ' + baseOf(name);
 }
 function lastPhoto() {
   let last;
   try { last = localStorage.getItem(place()); } catch { /* storage is off */ }
-  return Object.hasOwn(ids, last ?? '') ? last : '';
+  return Object.hasOwn(ids, last ?? '') && (part === null || partOf(last) === part) ? last : '';
 }
 function chooseButton() {
   const last = lastPhoto();
-  return button(last ? 'Continue from ' + last : 'Start choosing', () => { shown = names; show(lastPhoto() || names[0]); }, 'main choose');
+  return button(last ? 'Continue from ' + baseOf(last) : 'Start choosing', () => { shown = inPart(); show(lastPhoto() || shown[0]); }, 'main choose');
 }
 
 // ---------- Photos ----------
@@ -467,7 +488,7 @@ const folderId = link => link.match(/^https:\/\/drive\.google\.com\/.*folders\/(
 // Selections are saved by name, so a photo listed before keeps the name it had.
 function byName(files, old = {}) {
   const photos = {}, known = new Map(Object.entries(old).map(([label, id]) => [id, label]));
-  const kept = files.filter(({ id, name }) => known.get(id)?.startsWith(name));
+  const kept = files.filter(({ id, name }) => known.has(id) && baseOf(known.get(id)).startsWith(baseOf(name)));
   const keptIds = new Set(kept.map(f => f.id));
   for (const { id } of kept) photos[known.get(id)] = id;
   for (const { id, name } of files) {
@@ -479,21 +500,23 @@ function byName(files, old = {}) {
   return photos;
 }
 // Lists a folder that is shared by link. The key cannot read private Drive files.
-async function sharedFiles(folder) {
-  const files = [];
+async function sharedFiles(folder, prefix = '', depth = 0) {
+  const files = [], inner = [];
   let page = '';
   do {
     const query = new URLSearchParams({ key: firebaseConfig.apiKey, pageSize: 1000, orderBy: 'name', pageToken: page,
-      q: `'${folder}' in parents and mimeType contains 'image/' and trashed = false`,
-      fields: 'nextPageToken,files(id,name)', supportsAllDrives: true, includeItemsFromAllDrives: true });
+      q: `'${folder}' in parents and (mimeType contains 'image/' or mimeType = 'application/vnd.google-apps.folder') and trashed = false`,
+      fields: 'nextPageToken,files(id,name,mimeType)', supportsAllDrives: true, includeItemsFromAllDrives: true });
     const res = await fetch('https://www.googleapis.com/drive/v3/files?' + query);
     const data = await res.json();
     if (res.status === 404) break;
     if (!res.ok) throw new Error(data.error?.message || 'Google Drive did not answer');
-    files.push(...data.files);
+    for (const f of data.files) (f.mimeType.startsWith('image/') ? files : inner).push(f);
     page = data.nextPageToken || '';
   } while (page);
-  return files;
+  const list = files.map(f => ({ id: f.id, name: prefix + f.name }));
+  if (depth < 3) for (const f of inner) list.push(...await sharedFiles(f.id, (prefix ? prefix.slice(0, -3) + ' › ' : '') + f.name + ' / ', depth + 1));
+  return list;
 }
 // A restricted folder works only for the owner of the Drive behind drive-script; for anyone else the script refuses.
 async function readFolder(folder) {
@@ -536,7 +559,7 @@ async function invite(email) {
 }
 // The photographer's own chat or mail app says it better than an automatic email.
 async function remind(e, email) {
-  const text = `Hello ${e.labels[email] || ''}, please choose your photos for ${e.title}: ${site}?e=${eventId}\nSign in with ${email}. First time? Continue with Google, or press "Get a password link".`;
+  const text = `Hello ${e.labels[email] || ''}, please choose your photos for ${e.title}${e.due && !isLate(e) ? ' by ' + new Date(e.due + 'T00:00').toLocaleDateString([], { dateStyle: 'medium' }) : ''}: ${site}?e=${eventId}\nSign in with ${email}. First time? Continue with Google, or press "Get a password link".`;
   try {
     if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ text });
     else { await navigator.clipboard.writeText(text); say('Message copied. Paste it in WhatsApp or email.'); }
@@ -572,6 +595,7 @@ function edit(id = '') {
   $('folderPart').hidden = !!e;
   $('folder').required = !e;
   $('eventName').value = e ? e.title : '';
+  $('due').value = e?.due || '';
   rows(e ? e.people.length : 2);
   if (e) e.people.forEach((p, i) => { const [name, email] = $('people').children[i].querySelectorAll('input'); name.value = e.labels[p] || ''; email.value = p; });
   $('editor').showModal();
@@ -581,7 +605,7 @@ $('event').onsubmit = async ev => {
   const wrong = text => { $('eventError').textContent = text; }, e = editing ? lists.mine.get(editing) : null;
   wrong('');
   const typed = [...$('people').children].map(row => [...row.querySelectorAll('input')].map(i => i.value.trim()));
-  const people = typed.map(([, email]) => email.toLowerCase()), title = $('eventName').value.trim();
+  const people = typed.map(([, email]) => email.toLowerCase()), title = $('eventName').value.trim(), due = $('due').value;
   const labels = Object.fromEntries(typed.flatMap(([name], i) => name ? [[people[i], name]] : []));
   if (new Set(people).size < people.length) return wrong('Two people have the same email.');
   if (people.some(p => p.includes('/'))) return wrong('An email has a character that is not allowed.');
@@ -593,11 +617,11 @@ $('event').onsubmit = async ev => {
   $('save').textContent = 'Working…';
   try {
     let id = editing;
-    if (e) await F.updateDoc(F.doc(db, 'events', id), { title, people, labels });
+    if (e) await F.updateDoc(F.doc(db, 'events', id), { title, people, labels, due });
     else {
       const found = await readFolder(folder);
-      if (!found.files.length) throw { say: 'No photos found. Share the folder as "Anyone with the link" and check that the photos are directly inside it.' };
-      id = (await F.addDoc(F.collection(db, 'events'), { owner: uid, ownerEmail: user, title, folder, private: found.private, photos: byName(found.files), people, labels })).id;
+      if (!found.files.length) throw { say: 'No photos found. Share the folder as "Anyone with the link" and check that it has photos in it.' };
+      id = (await F.addDoc(F.collection(db, 'events'), { owner: uid, ownerEmail: user, title, folder, private: found.private, photos: byName(found.files), people, labels, due })).id;
     }
     const failed = [];
     for (const p of people) if (p !== user && !e?.people.includes(p)) try { await invite(p); } catch (err) { console.error(err); failed.push(p); }

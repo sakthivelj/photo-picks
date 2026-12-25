@@ -16,7 +16,8 @@ service cloud.firestore {
       function runs(e) { return request.auth != null && e.owner == request.auth.uid; }
       function invited(e) { return confirmed() && request.auth.token.email in e.people; }
       function valid(e) {
-        return e.keys().hasOnly(['owner', 'ownerEmail', 'title', 'folder', 'private', 'photos', 'people', 'labels'])
+        return e.keys().hasOnly(['owner', 'ownerEmail', 'title', 'folder', 'private', 'photos', 'people', 'labels', 'due'])
+          && e.get('due', '') is string && e.get('due', '').size() <= 10
           && e.title is string && e.title.size() > 0 && e.title.size() <= 100
           && e.folder is string && e.photos is map && e.labels is map
           && e.people is list && e.people.size() > 0 && e.people.size() <= 10

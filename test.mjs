@@ -54,6 +54,8 @@ assert.equal(await call(ann, 'GET', 'events'), 403);
 // The photographer can edit it, but not hand it over, swap the folder or make it private.
 const mask = f => '?updateMask.fieldPaths=' + f;
 assert.equal(await call(studio, 'PATCH', E, { title: str('Asha & Ravi') }, mask('title')), 200);
+assert.equal(await call(studio, 'PATCH', E, { due: str('2027-01-15') }, mask('due')), 200);
+assert.equal(await call(studio, 'PATCH', E, { due: str('x'.repeat(99)) }, mask('due')), 403);
 for (const [f, v] of [['owner', str(rival.uid)], ['folder', str('other-folder')], ['private', { booleanValue: true }]]) assert.equal(await call(studio, 'PATCH', E, { [f]: v }, mask(f)), 403);
 for (const who of [ann, rival, null]) assert.equal(await call(who, 'PATCH', E, { title: str('x') }, mask('title')), 403);
 
@@ -78,15 +80,16 @@ assert.equal(await call(studio, 'PATCH', A, reopen, mask('done')), 200);
 assert.equal(await call(ann, 'PATCH', A, ids, mask('ids')), 200);
 
 // drive-script opens the owner's restricted folders only for private events, and only photos inside them.
-const drive = fakeDrive({ 'folder-owner': { 'photo-owner': 'a.jpg' }, 'folder-secret': { 'photo-secret': 'b.jpg' } }, Buffer.from('image'));
+const drive = fakeDrive({ 'folder-owner': { 'photo-owner': 'a.jpg', 'folder-haldi': { name: 'Haldi', photos: { 'photo-haldi': 'h.jpg' } } }, 'folder-secret': { 'photo-secret': 'b.jpg' } }, Buffer.from('image'));
 const P = 'privateevent1', photos = (who, id, ev = P) => drive({ action: 'photos', event: ev, ids: [id], token: who.token });
 assert.equal(await call(owner, 'PATCH', 'events/' + P, event(owner, ['ann@test.example'], { folder: str('folder-owner'), private: { booleanValue: true } })), 200);
 for (const who of [owner, ann]) assert.ok((await photos(who, 'photo-owner')).photos['photo-owner']);
+assert.ok((await photos(ann, 'photo-haldi')).photos['photo-haldi'], 'subfolders count');
 assert.deepEqual((await photos(ann, 'photo-secret')).photos, {});
 for (const who of [bob, rival, studio, typed]) assert.ok((await photos(who, 'photo-owner')).error);
 assert.equal(await call(rival, 'PATCH', 'events/stealevent12', event(rival, guests, { folder: str('folder-secret') })), 200);
 assert.ok((await photos(rival, 'photo-secret', 'stealevent12')).error, 'naming a folder must not open it');
-assert.equal((await drive({ action: 'scan', folder: 'folder-owner', token: owner.token })).files.length, 1);
+assert.equal((await drive({ action: 'scan', folder: 'folder-owner', token: owner.token })).files.map(f => f.name).join(), 'a.jpg,Haldi / h.jpg');
 for (const token of [ann.token, studio.token, typed.token, 'x'.repeat(30)]) assert.ok((await drive({ action: 'scan', folder: 'folder-owner', token })).error);
 
 // Removing a guest, or the event, ends access.

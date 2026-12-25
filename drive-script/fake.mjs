@@ -4,9 +4,16 @@ import { execFileSync } from 'node:child_process';
 import vm from 'node:vm';
 
 export function fakeDrive(folders, image) {
-  const file = (id, name, folder) => ({ getId: () => id, getName: () => name, isTrashed: () => false, getMimeType: () => 'image/png', getParents: () => each([{ getId: () => folder }]) });
+  // folders: { folderId: { photoId: name, subfolderId: { name, photos: { photoId: name } } } }
   const each = items => ({ hasNext: () => items.length > 0, next: () => items.shift() });
-  const all = () => Object.entries(folders).flatMap(([f, photos]) => Object.entries(photos).map(([id, name]) => file(id, name, f)));
+  const top = id => ({ getId: () => id, getParents: () => each([]) });
+  const file = (id, name, parent) => ({ getId: () => id, getName: () => name, isTrashed: () => false, getMimeType: () => 'image/png', getParents: () => each([parent]) });
+  const folder = (id, name, inside, parent) => ({ getId: () => id, getName: () => name, isTrashed: () => false, getParents: () => each(parent ? [parent] : []),
+    searchFiles: () => each(photosOf(inside, top(id))), getFolders: () => each(subOf(id, inside)) });
+  const photosOf = (inside, parent) => Object.entries(inside).filter(([, v]) => typeof v === 'string').map(([id, name]) => file(id, name, parent));
+  const subOf = (id, inside) => Object.entries(inside).filter(([, v]) => typeof v === 'object').map(([sub, v]) => folder(sub, v.name, v.photos, top(id)));
+  const all = () => Object.entries(folders).flatMap(([id, inside]) => [...photosOf(inside, top(id)),
+    ...subOf(id, inside).flatMap(sub => photosOf(inside[sub.getId()].photos, sub))]);
   const known = x => { if (!x) throw new Error('not found'); return x; };
   const box = vm.createContext({
     UrlFetchApp: {
@@ -19,7 +26,7 @@ export function fakeDrive(folders, image) {
       fetchAll: list => list.map(() => ({ getResponseCode: () => 200, getBlob: () => ({ getContentType: () => 'image/png', getBytes: () => image }) })),
     },
     DriveApp: {
-      getFolderById: id => ({ searchFiles: () => each(Object.entries(known(folders[id])).map(([i, n]) => file(i, n, id))) }),
+      getFolderById: id => folder(id, id, known(folders[id])),
       getFileById: id => known(all().find(f => f.getId() === id)),
     },
     ScriptApp: { getOAuthToken: () => 'owner' },

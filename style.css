@@ -69,6 +69,8 @@ main h2 { font-size:1.6rem; } main h3 { font-size:1.05rem; }
 .person .done { color:var(--pick); font-weight:600; }
 .sent { background:#e4f3ec; border-color:#9fd0ba; }
 .bar { position:sticky; top:69px; z-index:1; display:flex; flex-wrap:wrap; gap:10px; padding:10px 0; background:var(--bg); }
+.parts { display:flex; gap:8px; overflow-x:auto; padding:4px 3px 8px; } .parts button { flex:none; border-radius:22px; }
+.late { color:var(--bad); font-weight:600; }
 .choose { min-height:52px; padding:0 26px; border-radius:26px; overflow-wrap:anywhere; }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:14px; margin:12px 0 32px; }
 .card { background:var(--paper); border-radius:12px; overflow:hidden; box-shadow:0 0 0 1px var(--line); }

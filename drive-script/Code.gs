@@ -22,9 +22,8 @@ function answer(q) {
     // The role document is empty on purpose: 404 means the rules allowed it, 403 means they did not.
     if (![200, 404].includes(ask('role/owner', q.token).getResponseCode())) return { error: 'Only the owner can do this.' };
     if (!isId(q.folder)) return { error: 'That is not a Google Drive folder.' };
-    const found = DriveApp.getFolderById(q.folder).searchFiles("mimeType contains 'image/' and trashed = false");
     const files = [];
-    while (found.hasNext()) { const f = found.next(); files.push({ id: f.getId(), name: f.getName() }); }
+    collect(DriveApp.getFolderById(q.folder), '', 0, files);
     return { files };
   }
 
@@ -34,7 +33,8 @@ function answer(q) {
   const fields = JSON.parse(event.getContentText()).fields, folder = fields.folder.stringValue;
   // The rules let only the owner of this Drive make a private event. Without this, anyone could name one of these folders.
   if (!fields.private.booleanValue) return { error: 'This event does not use private photos.' };
-  const allowed = q.ids.filter(id => inFolder(id, folder));
+  const inside = {}; // folders already looked at in this request
+  const allowed = q.ids.filter(id => isPhotoIn(id, folder, inside));
   const images = UrlFetchApp.fetchAll(allowed.map(id => ({
     url: 'https://drive.google.com/thumbnail?id=' + id + '&sz=w' + (q.large ? 1600 : 480),
     headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true })));
@@ -46,11 +46,29 @@ function answer(q) {
   return { photos };
 }
 
-function inFolder(id, folder) {
+// Photos in subfolders are named "Haldi / IMG_001.jpg", the same as in app.js.
+const DEPTH = 3;
+function collect(folder, prefix, depth, files) {
+  const found = folder.searchFiles("mimeType contains 'image/' and trashed = false");
+  while (found.hasNext()) { const f = found.next(); files.push({ id: f.getId(), name: prefix + f.getName() }); }
+  if (depth === DEPTH) return;
+  const inner = folder.getFolders();
+  while (inner.hasNext()) { const f = inner.next(); if (!f.isTrashed()) collect(f, (prefix ? prefix.slice(0, -3) + ' › ' : '') + f.getName() + ' / ', depth + 1, files); }
+}
+
+function isPhotoIn(id, folder, inside) {
   try {
-    const file = DriveApp.getFileById(id), parents = file.getParents();
-    if (file.isTrashed() || !file.getMimeType().startsWith('image/')) return false;
-    while (parents.hasNext()) if (parents.next().getId() === folder) return true;
-  } catch (err) { /* missing or not readable */ }
+    const file = DriveApp.getFileById(id);
+    return !file.isTrashed() && file.getMimeType().startsWith('image/') && isUnder(file, folder, inside, 0);
+  } catch (err) { return false; } // missing or not readable
+}
+function isUnder(item, folder, inside, depth) {
+  const parents = item.getParents();
+  while (parents.hasNext()) {
+    const parent = parents.next(), id = parent.getId();
+    if (id === folder) return true;
+    if (!(id in inside)) inside[id] = depth < DEPTH && isUnder(parent, folder, inside, depth + 1);
+    if (inside[id]) return true;
+  }
   return false;
 }

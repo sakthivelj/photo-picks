@@ -14,18 +14,26 @@ service cloud.firestore {
     // One event per wedding. The photographer runs it; the people in it choose photos.
     function runs(e) { return request.auth != null && e.owner == request.auth.uid; }
     function invited(e) { return confirmed() && request.auth.token.email in e.people; }
+    // Someone invited can take themselves off the list, as when they delete their account. Nobody else changes.
+    function leaves(old, e) {
+      return invited(old) && e.diff(old).affectedKeys().hasOnly(['people', 'labels'])
+        && e.people == old.people.removeAll([request.auth.token.email])
+        && !(request.auth.token.email in e.labels) && e.labels.diff(old.labels).affectedKeys().hasOnly([request.auth.token.email]);
+    }
     match /events/{event} {
       function valid(e) {
-        return e.keys().hasOnly(['owner', 'ownerEmail', 'title', 'folder', 'private', 'photos', 'people', 'labels', 'due', 'renamed'])
+        return e.keys().hasOnly(['owner', 'ownerEmail', 'title', 'folder', 'private', 'photos', 'people', 'labels', 'due', 'renamed', 'downloads'])
+          && e.get('downloads', true) is bool
           && e.get('renamed', {}) is map
           && e.get('due', '') is string && e.get('due', '').size() <= 10
           && e.title is string && e.title.size() > 0 && e.title.size() <= 100
           && e.folder is string && e.photos is map && e.labels is map
-          && e.people is list && e.people.size() > 0 && e.people.size() <= 10 && e.private is bool;
+          && e.people is list && e.people.size() <= 10 && e.private is bool;
       }
       allow read: if runs(resource.data) || invited(resource.data);
       // The id starts with the maker's own id, so nobody can take the place of a deleted event and read what was left there.
       allow create: if confirmed() && runs(request.resource.data) && event.matches(request.auth.uid + '.*')
+        && request.resource.data.people.size() > 0 // it can become empty later, when the last person leaves
         && request.resource.data.ownerEmail == request.auth.token.email && valid(request.resource.data)
         // drive-script opens restricted folders of private events, so only its owner may make one.
         && (!request.resource.data.private || owner());
@@ -35,6 +43,7 @@ service cloud.firestore {
           && e.labels.diff(old.labels).affectedKeys().hasOnly(e.people.toSet().difference(old.people.toSet()));
       }
       allow update: if invited(resource.data) && valid(request.resource.data) && adds(resource.data, request.resource.data);
+      allow update: if leaves(resource.data, request.resource.data);
       allow update: if runs(resource.data) && valid(request.resource.data)
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['owner', 'ownerEmail', 'folder', 'private']);
       allow delete: if runs(resource.data);
@@ -49,7 +58,8 @@ service cloud.firestore {
         allow create, update: if invited(parent()) && request.auth.token.email == email
           && changed().hasOnly(['ids', 'at']) && request.resource.data.ids is map
           && (!('at' in changed()) || request.resource.data.at == request.time);
-        allow delete: if runs(parent()); // when the event is deleted
+        // Their own when they delete their account, or all of them when the event is deleted.
+        allow delete: if (confirmed() && request.auth.token.email == email) || runs(parent());
       }
     }
 
@@ -58,19 +68,25 @@ service cloud.firestore {
     match /groups/{group} {
       function hosts() { return request.auth != null && resource.data.host == request.auth.uid; }
       function good(g) {
-        return g.keys().hasOnly(['owner', 'ownerEmail', 'event', 'host', 'title', 'photos', 'people', 'labels'])
-          && g.title is string && g.title.size() > 0 && g.title.size() <= 100
+        return g.keys().hasOnly(['owner', 'ownerEmail', 'event', 'host', 'title', 'photos', 'people', 'labels', 'downloads'])
+          && g.get('downloads', true) is bool && g.title is string && g.title.size() > 0 && g.title.size() <= 100
           && g.photos is map && g.labels is map && g.people is list && g.people.size() <= 50;
       }
       function from(e, g) { return invited(e) && !e.private && g.host == e.owner; }
       allow read: if runs(resource.data) || invited(resource.data) || hosts();
+      // The photographer decides about downloads, so a group starts with the choice made for its event.
+      function sameDownloads(e, g) { return g.get('downloads', true) == e.get('downloads', true); }
       allow create: if confirmed() && runs(request.resource.data) && good(request.resource.data)
         && request.resource.data.ownerEmail == request.auth.token.email
-        && from(get(/databases/$(db)/documents/events/$(request.resource.data.event)).data, request.resource.data);
+        && from(get(/databases/$(db)/documents/events/$(request.resource.data.event)).data, request.resource.data)
+        && sameDownloads(get(/databases/$(db)/documents/events/$(request.resource.data.event)).data, request.resource.data);
       // Someone removed from the event cannot share its photos any further.
       allow update: if runs(resource.data) && good(request.resource.data)
         && from(get(/databases/$(db)/documents/events/$(resource.data.event)).data, resource.data)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'photos', 'people', 'labels']);
+      allow update: if hosts() && request.resource.data.downloads is bool
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['downloads']);
+      allow update: if leaves(resource.data, request.resource.data);
       allow delete: if runs(resource.data) || hosts();
     }
   }

@@ -155,7 +155,42 @@ assert.ok((await mailer({ action: 'reset', email: 'nobody@test.example' })).sent
 assert.ok((await mailer({ action: 'verify', token: typed.token })).sent && sent[3].to === typed.email && sent[3].htmlBody.includes('mode=verifyEmail'));
 for (let i = 0; i < 4; i++) await mailer({ action: 'reset', email: ann.email });
 assert.ok((await mailer({ action: 'reset', email: ann.email })).error, 'one inbox cannot be flooded');
+const few = [], late = fakeDrive({}, null, few, 51); // one more than is kept for invitations
+assert.ok((await late({ action: 'reset', email: ann.email })).sent && few.length === 1);
+assert.ok((await late({ action: 'reset', email: bob.email })).error && (await late({ action: 'verify', token: typed.token })).error, 'the last emails of the day are for invitations');
+assert.ok((await late({ action: 'invite', event: studio.uid + 'event1', to: 'bob@test.example', token: studio.token })).sent && few.length === 2);
 if (process.env.MAIL_OUT) sent.slice(0, 4).forEach((m, i) => writeFileSync(`${process.env.MAIL_OUT}/mail${i}.html`, m.htmlBody));
+
+// Only the photographer decides about downloads. Groups of the event follow.
+const yes = { booleanValue: true }, no = { booleanValue: false }, G3 = 'groups/lockgroup1234';
+for (const who of [ann, rival, null]) assert.equal(await call(who, 'PATCH', E, { downloads: no }, mask('downloads')), 403);
+assert.equal(await call(studio, 'PATCH', E, { downloads: str('no') }, mask('downloads')), 403);
+assert.equal(await call(studio, 'PATCH', E, { downloads: no }, mask('downloads')), 200);
+for (const more of [{}, { downloads: yes }]) assert.equal(await call(ann, 'PATCH', G3, group(ann, more)), 403, 'a group cannot open downloads again');
+assert.equal(await call(ann, 'PATCH', G3, group(ann, { downloads: no })), 200);
+for (const who of [ann, friend, rival, bob]) assert.equal(await call(who, 'PATCH', G3, { downloads: yes }, mask('downloads')), 403);
+assert.equal(await call(studio, 'PATCH', G3, { downloads: yes, title: str('x') }, mask('downloads') + '&updateMask.fieldPaths=title'), 403);
+assert.equal(await call(studio, 'PATCH', G3, { downloads: yes }, mask('downloads')), 200);
+assert.equal(await call(studio, 'PATCH', E, { downloads: yes }, mask('downloads')), 200);
+
+// Someone who deletes their account takes only themselves off the lists, with their own selection.
+const zoe = await person('zoe@test.example'), E3 = `events/${studio.uid}event3`, Z = E3 + '/picks/' + zoe.email;
+const named = { labels: map({ [zoe.email]: str('Zoe'), [bob.email]: str('Bob') }) }, bobOnly = map({ [bob.email]: str('Bob') });
+assert.equal(await call(studio, 'PATCH', E3, event(studio, [zoe.email, bob.email], named)), 200);
+assert.equal(await call(zoe, 'PATCH', Z, ids), 200);
+for (const [who, people, labels] of [[zoe, [], map({})], [zoe, [zoe.email], map({ [zoe.email]: str('Zoe') })], [zoe, [bob.email], map({})], [zoe, [bob.email], named.labels], [zoe, [bob.email, 'new@test.example'], bobOnly], [bob, [bob.email], bobOnly], [rival, [bob.email], bobOnly]])
+  assert.equal(await call(who, 'PATCH', E3, { people: list(...people), labels }, both), 403);
+assert.equal(await call(zoe, 'PATCH', E3, { people: list(bob.email), labels: bobOnly, title: str('x') }, both + '&updateMask.fieldPaths=title'), 403);
+for (const who of [bob, rival, null]) assert.equal(await call(who, 'DELETE', Z), 403);
+assert.equal(await call(zoe, 'DELETE', Z), 200);
+assert.equal(await call(zoe, 'PATCH', E3, { people: list(bob.email), labels: bobOnly }, both), 200);
+assert.equal(await call(zoe, 'GET', E3), 403);
+assert.equal(await call(bob, 'PATCH', E3, { people: list(), labels: map({}) }, both), 200, 'the last person can leave too');
+assert.equal(await call(studio, 'PATCH', E3, { title: str('Still works') }, mask('title')), 200);
+assert.equal(await call(ann, 'PATCH', G2, group(ann, { people: list(friend.email, zoe.email) })), 200);
+assert.equal(await call(zoe, 'PATCH', G2, { people: list(), labels: map({}) }, both), 403);
+assert.equal(await call(zoe, 'PATCH', G2, { people: list(friend.email), labels: map({}) }, both), 200);
+assert.equal(await call(zoe, 'GET', G2), 403);
 
 // Removing a guest, or the event, ends access.
 assert.equal(await call(studio, 'PATCH', E, { people: { arrayValue: { values: [str('bob@test.example')] } } }, mask('people')), 200);
@@ -167,7 +202,7 @@ assert.ok((await photos(ann, 'photo-owner')).error);
 
 // A deleted event takes the selections with it, and nobody can make an event in its place.
 assert.equal(await call(studio, 'PATCH', E, { renamed: map({ a: str('b.jpg') }) }, mask('renamed')), 200);
-for (const who of [ann, bob, rival, null]) assert.equal(await call(who, 'DELETE', A), 403);
+for (const who of [bob, rival, null]) assert.equal(await call(who, 'DELETE', A), 403);
 assert.equal(await call(studio, 'DELETE', E), 200); // as before this rule: the selection of ann is left behind
 assert.equal(await call(ann, 'PATCH', E, event(ann, [ann.email])), 403);
 assert.equal(await call(ann, 'GET', E + '/picks'), 403);

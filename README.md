@@ -4,7 +4,7 @@ Wedding photographers get the photo selection from their clients. Anyone can sig
 Google Drive folder, choose how many people will select (1 to 10) and invite them by email. Each person swipes
 through the photos and can select or unselect at any time.
 The photographer sees selections live and can download the selected
-originals, or copy them to their own Google Drive, from folders shared by link. Clients can do the same with their selection.
+originals, or copy them to their own Google Drive, from folders shared by link. Clients can do the same with their selection, unless the photographer turns downloads off for the event.
 Clients can invite more people to the event, or share only their selected photos and photos of people they searched for in groups.
 
 This repository holds code only, never photos. GitHub Pages serves the page. Firebase (free Spark plan, no card)
@@ -36,7 +36,7 @@ holds logins, photo names and selections. Photos stay in Google Drive.
    After changing `Code.gs`, use Manage deployments > Edit > New version, so the URL stays the same.
 7. Publish this folder with GitHub Pages.
 
-Free limits to know: Gmail sends to 100 people a day (after that Firebase sends its plain emails, which often land in spam), and an event can hold about 10,000 photos.
+Free limits to know: Gmail sends to 100 people a day, of which 50 are kept for invitations (after that Firebase sends its plain emails, which often land in spam), and an event can hold about 10,000 photos.
 
 ## Check
 

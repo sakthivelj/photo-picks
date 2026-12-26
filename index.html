@@ -10,7 +10,7 @@
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Latin:wdth,wght@75..125,400..800&display=swap">
-<link rel="stylesheet" href="style.css?v=b5a09151">
+<link rel="stylesheet" href="style.css?v=f6b3a2bf">
 </head>
 <body>
 <div id="boot" role="status" aria-label="Loading"><img src="logo.svg" alt="" width="84" height="84"><svg viewBox="0 0 120 80" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M66 6C30 3 7 18 8 41c1 22 27 34 58 32 30-2 48-16 46-36C110 17 86 5 50 9"/></svg>
@@ -56,6 +56,10 @@
       <p class="help">In Google Drive, share this folder as "Anyone with the link". People who have that link can open the photos. Subfolders, such as Haldi or Reception, become sections.</p>
     </div>
     <label>Last date to choose (optional) <input id="due" type="date"></label>
+    <div id="downloadsPart">
+      <label class="check"><input id="downloads" type="checkbox" checked> Let people download the photos</label>
+      <p class="help">When this is off, only you see the Download and Copy to Google Drive buttons. The folder is still shared by link, so this does not fully protect the originals.</p>
+    </div>
     <div class="count">
       <span id="countLabel">How many people will choose?</span>
       <button type="button" id="fewer" aria-label="One person fewer">−</button>
@@ -91,6 +95,19 @@
     <label>Name (optional) <input id="inviteName" maxlength="60" autocomplete="off"></label>
     <p id="inviteNote" role="status"></p>
     <div class="row"><button class="main" id="inviteSave">Invite</button><button type="button" id="inviteSend" hidden>Send them the link</button><button type="button" id="inviteClose">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="eraser" class="box" aria-labelledby="eraseTitle">
+  <form id="erase">
+    <h2 id="eraseTitle">Delete my account</h2>
+    <p>This cannot be undone. It deletes:</p>
+    <ul id="eraseList"></ul>
+    <p class="help">Photos in Google Drive are not touched.</p>
+    <label id="erasePassPart">Your password <input id="erasePass" type="password" autocomplete="current-password"></label>
+    <p class="help" id="eraseGoogle">Google asks you to sign in once more, to show that it is you.</p>
+    <p id="eraseNote" role="alert"></p>
+    <div class="row"><button class="main" id="eraseGo">Delete my account</button><button type="button" id="eraseCancel">Cancel</button></div>
   </form>
 </dialog>
 
@@ -131,7 +148,7 @@
     <button id="close">Close</button>
   </div>
 </dialog>
-<script type="module" src="film.js?v=b5a09151"></script>
-<script type="module" src="app.js?v=b5a09151"></script>
+<script type="module" src="film.js?v=f6b3a2bf"></script>
+<script type="module" src="app.js?v=f6b3a2bf"></script>
 </body>
 </html>

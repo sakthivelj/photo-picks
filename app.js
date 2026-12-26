@@ -1,6 +1,6 @@
-import { firebaseConfig, driveScript } from './config.js';
-import { groups } from './groups.js';
-import * as Face from './face.js';
+import { firebaseConfig, driveScript } from './config.js?v=51f0f682';
+import { groups, byName, baseOf } from './groups.js?v=51f0f682';
+import * as Face from './face.js?v=51f0f682';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
 
@@ -28,7 +28,7 @@ const picks = new Map();      // event id -> { email: { ids, at, pending } }; at
 const stopPicks = new Map(), onServer = new Set();
 let eventId = params.get('e') || '', tab = '';
 let part = null; // the section shown; null means all of them
-let ids = {}, names = [], shown = [], order = [], current;
+let ids = {}, renamed = {}, names = [], shown = [], order = [], current;
 const cards = new Map(), bigs = new Map();
 
 // A group is a set of photos that a client shares with friends. It opens like an event, but nobody selects in it.
@@ -43,7 +43,9 @@ const mine = () => pickOf(eventId, user);
 const canPick = () => isGuest(event()) && !isGroup(event());
 // A photo from a subfolder is named "Haldi / IMG_001.jpg"; the part before the slash is its section.
 const partOf = name => name.includes(' / ') ? name.slice(0, name.indexOf(' / ')) : '';
-const baseOf = name => name.includes(' / ') ? name.slice(name.indexOf(' / ') + 3) : name;
+// A photo renamed in Drive keeps its first name in the database, because selections are saved by it. People see the new one.
+const nowNamed = name => Object.hasOwn(renamed, name) ? name.slice(0, name.length - baseOf(name).length) + renamed[name] : name;
+const shortName = name => baseOf(nowNamed(name));
 const inPart = () => part === null ? names : names.filter(n => partOf(n) === part);
 function dueText(e) {
   if (!e.due) return '';
@@ -96,16 +98,38 @@ $('login').onsubmit = async ev => {
 };
 $('join').onclick = async () => {
   note('');
-  if (!$('login').reportValidity()) return;
-  if ($('pass').value.length < 8) return note('Use a password with at least 8 characters.');
-  try {
-    const { user: made } = await A.createUserWithEmailAndPassword(auth, typedEmail(), $('pass').value);
-    await A.sendEmailVerification(made, { url: site });
-  } catch (e) {
-    note(e.code === 'auth/email-already-in-use' ? 'This email already has an account. Sign in, or get a password link.'
-      : e.code === 'auth/weak-password' ? 'Use a longer password.' : explain(e));
-  }
+  if (!$('user').value || !$('user').reportValidity()) return note('Type your email first.');
+  // The password is chosen from the emailed link, so nobody can prepare a login with someone else's email.
+  try { await invite(typedEmail()); note(`We sent a link to ${typedEmail()}. Open it to choose your password. Check the spam folder too.`); }
+  catch (e) { note(explain(e)); }
 };
+// Links in emails open here when the action URL in Firebase points to this site (see README).
+async function openLink() {
+  const code = params.get('oobCode');
+  if (!code) return start();
+  history.replaceState(null, '', site + (emu ? '?emu' : ''));
+  const stop = text => { note(text); start(); };
+  // Links that only confirm an email are refused: the account behind them can have a password someone else chose.
+  if (params.get('mode') !== 'resetPassword') return stop('This link is not used here. Type your email and get a password link instead.');
+  let email;
+  try { email = await A.verifyPasswordResetCode(auth, code); }
+  catch (e) { return stop(/action-code/.test(e.code) ? 'This link has expired or was used before. Get a new password link.' : explain(e)); }
+  booted();
+  $('welcome').hidden = false;
+  $('login').classList.add('setting');
+  $('login').querySelector('h2').textContent = 'Choose your password';
+  $('login').querySelector('.main').textContent = 'Save password';
+  Object.assign($('user'), { value: email, readOnly: true });
+  $('pass').autocomplete = 'new-password';
+  $('login').onsubmit = async ev => {
+    ev.preventDefault();
+    note('');
+    if ($('pass').value.length < 8) return note('Use a password with at least 8 characters.');
+    try { await A.confirmPasswordReset(auth, code, $('pass').value); }
+    catch (e) { return note(e.code === 'auth/weak-password' ? 'Use a longer password.' : /action-code/.test(e.code) ? 'This link has expired. Reload the page and get a new password link.' : explain(e)); }
+    try { await A.signInWithEmailAndPassword(auth, email, $('pass').value); start(); } catch { location.reload(); } // the password is saved, so they can sign in
+  };
+}
 const sendPasswordLink = email => A.sendPasswordResetEmail(auth, email, { url: site });
 $('reset').onclick = async () => {
   note('');
@@ -114,7 +138,7 @@ $('reset').onclick = async () => {
   catch (e) { note(explain(e)); }
 };
 
-A.onAuthStateChanged(auth, u => {
+const start = () => A.onAuthStateChanged(auth, async u => {
   $('welcome').hidden = !!u;
   $('top').hidden = !u;
   if (!u) { booted(); if (user && !leaving) location.reload(); return; } // signed out in another tab
@@ -123,7 +147,9 @@ A.onAuthStateChanged(auth, u => {
   uid = u.uid;
   $('pass').value = '';
   $('who').textContent = myName() || user;
-  if (!u.emailVerified) return askToConfirm(u);
+  if (!u.emailVerified) return askToConfirm();
+  // The rules read the login token, which can be older than the confirmation.
+  try { if (!(await u.getIdTokenResult()).claims.email_verified) await u.getIdToken(true); } catch (e) { console.error(e); } // offline: the saved copy still opens
   const events = F.collection(db, 'events');
   watch('mine', F.query(events, F.where('owner', '==', uid)));
   watch('invited', F.query(events, F.where('people', 'array-contains', user)));
@@ -132,23 +158,17 @@ A.onAuthStateChanged(auth, u => {
   draw();
 });
 
-function askToConfirm(u) {
+function askToConfirm() {
   booted();
   $('home').hidden = true;
-  const again = button('Send the email again', async () => {
-    try { await A.sendEmailVerification(u, { url: site }); again.textContent = 'Sent'; again.disabled = true; } catch (e) { fail(e); }
-  });
+  const send = button('Send me a password link', async () => {
+    try { await sendPasswordLink(user); send.textContent = 'Sent'; send.disabled = true; } catch (e) { fail(e); }
+  }, 'main');
   $('main').replaceChildren(el('div', 'empty', '', el('h2', '', 'Confirm your email'),
-    el('p', '', `Open the link we sent to ${user}, then come back here. Check the spam folder too.`),
-    button('I have confirmed it', async () => {
-      try {
-        await u.reload();
-        if (!u.emailVerified) return void ($('error').textContent = 'Not confirmed yet. Open the link in the email first.');
-        await u.getIdToken(true); // the rules read this from the login token
-        location.reload();
-      } catch (e) { fail(e); }
-    }, 'main'), again));
+    el('p', '', `To show that ${user} is your email, choose a new password with the link we send you. Then sign in with it. Check the spam folder too.`),
+    send, button('I have done it. Sign in', () => $('out').click())));
 }
+openLink();
 
 // ---------- Live data ----------
 // ponytail: every event downloads its whole photo list; move photos to their own document if people keep many events.
@@ -183,14 +203,15 @@ function tellChanges(before) {
     if (p === user) continue;
     const old = before[p]?.ids || {}, now = pickOf(eventId, p).ids;
     const news = [['selected', Object.keys(now).filter(n => !old[n])], ['unselected', Object.keys(old).filter(n => !now[n])]].filter(([, list]) => list.length);
-    if (news.length) say(`${nameOf(e, p)} ${news.map(([what, list]) => `${what} ${list.length === 1 ? baseOf(list[0]) : list.length + ' photos'}`).join(', ')}`);
+    if (news.length) say(`${nameOf(e, p)} ${news.map(([what, list]) => `${what} ${list.length === 1 ? shortName(list[0]) : list.length + ' photos'}`).join(', ')}`);
   }
 }
 function readPhotos() {
-  const old = ids, e = event();
+  const old = ids, before = renamed, e = event();
   ids = e?.photos || {};
+  renamed = e?.renamed || {};
   names = Object.keys(ids).sort();
-  for (const name of cards.keys()) if (old[name] !== ids[name]) { cards.delete(name); bigs.delete(name); }
+  for (const name of cards.keys()) if (old[name] !== ids[name] || before[name] !== renamed[name]) { cards.delete(name); bigs.delete(name); }
 }
 function openEvent(id) {
   eventId = id;
@@ -261,17 +282,18 @@ function selected(e) {
   shown = by.flatMap(g => g.names);
   if (!shown.length) return [el('p', 'help', 'No photos selected yet. They appear here as soon as someone selects one.')];
   return by.filter(g => g.names.length).map(({ count, names }, _, sections) => {
-    const copy = button('Copy photo names', () => navigator.clipboard.writeText(names.join('\n')).then(() => { copy.textContent = 'Copied'; }, fail));
+    const copy = button('Copy photo names', () => navigator.clipboard.writeText(names.map(nowNamed).join('\n')).then(() => { copy.textContent = 'Copied'; }, fail));
     const title = e.people.length === 1 ? 'Selected' : count === e.people.length ? 'Selected by everyone' : `Selected by ${count} of ${e.people.length}`;
-    const save = sections.length > 1 ? saveButtons(() => names) : []; // with one section, the buttons at the top do the same
+    const save = sections.length > 1 ? saveButtons(() => names, () => pickedByAny(eventId, event())) : []; // with one section, the buttons at the top do the same
     return el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${names.length})`), ...save, copy), el('div', 'grid', '', ...names.map(card)));
   });
 }
 
 // Restricted folders cannot be read at full size, so their events have no buttons.
-function saveButtons(list) {
+// keep: everything that may stay in the folder from before, when that is more than the list.
+function saveButtons(list, keep = list) {
   if (event().private) return [];
-  return [button('Copy to Google Drive', () => copyToDrive(list())), button('Download', () => download(list()))].map(b => Object.assign(b, { disabled: !list().length }));
+  return [button('Copy to Google Drive', () => copyToDrive(list(), keep())), button('Download', () => download(list(), keep()))].map(b => Object.assign(b, { disabled: !list().length }));
 }
 
 // Up to three photos of an event, the selected ones first. Restricted folders have no cover.
@@ -687,11 +709,8 @@ function askInvite() {
 }
 $('inviteClose').onclick = () => $('inviter').close();
 
-// Groups end together with the event, or with the access of the person who made them.
-async function dropGroups(id, who) {
-  const found = await F.getDocs(F.query(F.collection(db, 'groups'), F.where('host', '==', uid), F.where('event', '==', id)));
-  await Promise.all(found.docs.filter(d => !who || who.includes(d.data().ownerEmail)).map(d => F.deleteDoc(d.ref)));
-}
+// Groups of an event, asked from the server: the copy on this device does not know the groups of other people.
+const hostedGroups = id => F.getDocsFromServer(F.query(F.collection(db, 'groups'), F.where('host', '==', uid), F.where('event', '==', id)));
 
 // The part above the photos: progress for the photographer, sending for a guest.
 function drawPanels() {
@@ -726,11 +745,11 @@ function drawPanels() {
 function card(name) {
   if (cards.has(name)) return cards.get(name);
   const img = el('img'), open = button('', () => pointing ? pointAt(name) : show(name), 'open');
-  img.alt = name;
+  img.alt = nowNamed(name);
   img.loading = 'lazy';
   img.addEventListener('load', () => img.classList.add('in')); // fades in
   open.append(img);
-  const c = el('article', 'card', '', open, el('div', 'info', '', el('div', 'name', baseOf(name)), el('div', 'marks'), button('', () => pick(name, !mine().ids[name]), 'pick')));
+  const c = el('article', 'card', '', open, el('div', 'info', '', el('div', 'name', shortName(name)), el('div', 'marks'), button('', () => pick(name, !mine().ids[name]), 'pick')));
   cards.set(name, c);
   load(img, name, 480);
   return c;
@@ -770,7 +789,7 @@ function remember(name) {
   if (!canPick()) return;
   try { localStorage.setItem(place(), name); } catch { /* storage is off */ }
   const b = document.querySelector('.choose');
-  if (b) b.textContent = 'Continue from ' + baseOf(name);
+  if (b) b.textContent = 'Continue from ' + shortName(name);
 }
 function lastPhoto() {
   let last;
@@ -779,7 +798,7 @@ function lastPhoto() {
 }
 function chooseButton() {
   const last = lastPhoto();
-  return button(last ? 'Continue from ' + baseOf(last) : 'Start choosing', () => { shown = inPart(); show(lastPhoto() || shown[0]); }, 'main choose');
+  return button(last ? 'Continue from ' + shortName(last) : 'Start choosing', () => { shown = inPart(); show(lastPhoto() || shown[0]); }, 'main choose');
 }
 
 // ---------- Downloading ----------
@@ -791,7 +810,7 @@ const safe = text => text.replace(/[\\/:*?"<>|]/g, '-').replace(/[. ]+$/, '') ||
 function fileNames(all) {
   const used = new Set(), files = new Map();
   for (const name of all) {
-    const [, base, type] = safe(name.replace(/ \/ /g, ' - ').replace(/^(.*)(\.\w+) \((\d+)\)$/, '$1 ($3)$2')).match(/^(.*?)(\.\w+)?$/);
+    const [, base, type] = safe(nowNamed(name).replace(/ \/ /g, ' - ').replace(/^(.*)(\.\w+) \((\d+)\)$/, '$1 ($3)$2')).match(/^(.*?)(\.\w+)?$/);
     let file = base + (type || '');
     for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base} (${n})${type || ''}`;
     used.add(file.toLowerCase());
@@ -828,23 +847,50 @@ async function work(list, doing, each, lanes, result) {
   if (job.link) text.append(Object.assign(el('a', '', 'Open the folder'), { href: job.link, target: '_blank', rel: 'noopener' }));
   stop.replaceWith(button('Close', () => { copying = null; drawPanels(); }));
 }
-async function download(list) {
+// Each folder has a small list of what was saved in it, so another event or a replaced photo is never taken for this one.
+const LIST = 'pick-my-frames.json';
+async function folderFor(parent, title, event) {
+  for (let n = 1; ; n++) {
+    const folder = await parent.getDirectoryHandle(n > 1 ? `${title} (${n})` : title, { create: true });
+    const saved = await folder.getFileHandle(LIST).then(async h => JSON.parse(await (await h.getFile()).text())).catch(() => null);
+    if (saved?.event === event && saved.photos) return { folder, saved };
+    if ((await folder.keys().next()).done) return { folder, saved: { event, photos: {} } };
+  }
+}
+const askToClear = (n, where) => confirm(`${n} ${n === 1 ? 'photo' : 'photos'} saved here before ${n === 1 ? 'is' : 'are'} no longer selected. ${where}`);
+async function download(list, keep) {
   if (copying && !copying.over) return say('Wait until the photos before are finished.');
   $('error').textContent = '';
-  const photos = { ...ids }, files = fileNames(names), title = safe(event().title);
-  let folder;
+  const photos = { ...ids }, files = fileNames(names), from = eventId;
+  let title = safe(event().title), folder, saved, writing = Promise.resolve();
+  const note = () => writing = writing.catch(() => {}).then(async () => {
+    const out = await (await folder.getFileHandle(LIST, { create: true })).createWritable();
+    await out.write(JSON.stringify(saved));
+    await out.close();
+  });
   // Chrome and Edge on a computer can save into a folder. Other browsers put each photo in Downloads.
   if (window.showDirectoryPicker) {
-    try { folder = await (await showDirectoryPicker({ mode: 'readwrite', id: 'photos' })).getDirectoryHandle(title, { create: true }); }
+    try {
+      ({ folder, saved } = await folderFor(await showDirectoryPicker({ mode: 'readwrite', id: 'photos' }), title, from));
+      title = folder.name;
+      await note();
+      const wanted = new Set(keep.map(n => files.get(n))), old = Object.keys(saved.photos).filter(f => !wanted.has(f));
+      if (old.length && askToClear(old.length, `Delete from the folder "${title}"?`)) {
+        for (const f of old) { await folder.removeEntry(f).catch(e => { if (e.name !== 'NotFoundError') throw e; }); delete saved.photos[f]; }
+        await note();
+      }
+    }
     catch (e) { return e.name === 'AbortError' ? undefined : void ($('error').textContent = 'That folder cannot be used. Choose another one.'); }
   }
   await work(list, 'Downloading', async name => {
     const file = files.get(name);
     if (folder) {
       // A photo saved earlier is kept, so a stopped download can continue.
-      if ((await folder.getFileHandle(file).then(h => h.getFile(), () => null))?.size) return;
+      if (saved.photos[file] === photos[name] && (await folder.getFileHandle(file).then(h => h.getFile(), () => null))?.size) return;
       const { body } = await original(photos[name]);
-      return body.pipeTo(await (await folder.getFileHandle(file, { create: true })).createWritable());
+      await body.pipeTo(await (await folder.getFileHandle(file, { create: true })).createWritable());
+      saved.photos[file] = photos[name];
+      return note();
     }
     const url = URL.createObjectURL(await (await original(photos[name])).blob());
     Object.assign(el('a'), { href: url, download: file }).click();
@@ -878,7 +924,7 @@ async function drive(token, url, options = {}) {
         : why === 'insufficientPermissions' ? 'Google Drive was not allowed. Press Copy to Google Drive again and tick the Google Drive box.' : '' });
   }
 }
-async function copyToDrive(list) {
+async function copyToDrive(list, keep) {
   if (copying && !copying.over) return say('Wait until the photos before are finished.');
   $('error').textContent = '';
   const photos = { ...ids }, files = fileNames(names), from = eventId, { title } = event();
@@ -896,7 +942,10 @@ async function copyToDrive(list) {
     const [old] = await find(`appProperties has { key='event' and value='${from}' } and mimeType = 'application/vnd.google-apps.folder'`, 'id');
     const folder = old?.id || (await json(DRIVE + '?fields=id', { method: 'POST', body: JSON.stringify({ name: title + ' (selected)', mimeType: 'application/vnd.google-apps.folder', appProperties: { event: from } }) })).id;
     // Photos copied earlier are kept, so a stopped copy can continue.
-    const had = new Set((await find(`'${folder}' in parents`, 'appProperties')).map(f => f.appProperties?.photo));
+    const inside = (await find(`'${folder}' in parents`, 'id,appProperties')).filter(f => f.appProperties?.photo), had = new Set(inside.map(f => f.appProperties.photo));
+    const wanted = new Set(keep.map(n => photos[n])), extra = inside.filter(f => !wanted.has(f.appProperties.photo));
+    if (extra.length && askToClear(extra.length, 'Move to the trash of your Google Drive?'))
+      for (const f of extra) { await drive(token, `${DRIVE}/${f.id}`, { method: 'PATCH', body: '{"trashed":true}' }); had.delete(f.appProperties.photo); }
     let direct = true; // Google may refuse to copy a photo this site did not make; then the photo passes through this page
     const running = work(list, 'Copying to Google Drive', async name => {
       const id = photos[name], file = files.get(name), about = JSON.stringify({ name: file, parents: [folder], appProperties: { photo: id } });
@@ -982,12 +1031,12 @@ function show(name) {
   if (!$('viewer').open) { order = [...shown]; $('viewer').showModal(); }
   current = name;
   const i = order.indexOf(name);
-  $('bigName').textContent = `${name} (${i + 1} of ${order.length})`;
+  $('bigName').textContent = `${nowNamed(name)} (${i + 1} of ${order.length})`;
   $('prev').disabled = i <= 0;
   $('next').disabled = i >= order.length - 1;
   $('bigPick').hidden = $('hint').hidden = !canPick();
   setPick($('bigPick'), name);
-  $('big').alt = name;
+  $('big').alt = nowNamed(name);
   remember(name);
   const next = order[i + 1], small = cards.get(name)?.querySelector('img'), full = big(name);
   for (const n of bigs.keys()) if (![name, next, order[i - 1]].includes(n)) bigs.delete(n);
@@ -1035,7 +1084,7 @@ $('viewer').onclose = () => {
 };
 $('viewer').onkeydown = e => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); };
 
-// Swiping. For people who select: right selects, left leaves it out, and both move on. Otherwise it only moves.
+// Swiping. For people who select: right selects, left leaves it as it is, and both move on. Otherwise it only moves.
 const SWIPE = 70; // pixels
 let touch, badgeTimer;
 function badge(text, good, strength = 1) {
@@ -1055,7 +1104,7 @@ $('stage').addEventListener('touchmove', e => {
   const x = e.touches[0].clientX - touch.clientX, y = e.touches[0].clientY - touch.clientY;
   if (Math.abs(x) < 2 * Math.abs(y)) return;
   drag(x);
-  if (canPick()) badge(x > 0 ? 'Select' : mine().ids[current] ? 'Remove' : 'Skip', x > 0, Math.min(1, Math.abs(x) / SWIPE));
+  if (canPick()) badge(x > 0 ? 'Select' : mine().ids[current] ? 'Keep' : 'Skip', x > 0, Math.min(1, Math.abs(x) / SWIPE));
 }, { passive: true });
 $('stage').addEventListener('touchcancel', endDrag);
 $('stage').addEventListener('touchend', e => {
@@ -1066,28 +1115,14 @@ $('stage').addEventListener('touchend', e => {
   if (Math.abs(x) < SWIPE) return void (still.matches || $('big').animate([at(x), at(0)], { duration: 240, easing: 'ease-out' }));
   if (!canPick()) return step(x < 0 ? 1 : -1, Math.sign(x), x);
   const had = !!mine().ids[current], last = current === order.at(-1);
-  pick(current, x > 0);
-  badge((x > 0 ? 'Selected' : had ? 'Removed' : 'Skipped') + (last ? '. That was the last photo' : ''), x > 0);
+  if (x > 0) pick(current, true); // only the button unselects
+  badge((x > 0 ? 'Selected' : had ? 'Still selected' : 'Skipped') + (last ? '. That was the last photo' : ''), x > 0);
   badgeTimer = setTimeout(() => { $('badge').style.opacity = 0; }, last ? 2500 : 700);
   step(1, Math.sign(x), x);
 }, { passive: true });
 
 // ---------- Running an event ----------
 const folderId = link => link.match(/^https:\/\/drive\.google\.com\/.*folders\/([\w-]{10,})/)?.[1];
-// Selections are saved by name, so a photo listed before keeps the name it had.
-function byName(files, old = {}) {
-  const photos = {}, known = new Map(Object.entries(old).map(([label, id]) => [id, label]));
-  const kept = files.filter(({ id, name }) => known.has(id) && baseOf(known.get(id)).startsWith(baseOf(name)));
-  const keptIds = new Set(kept.map(f => f.id));
-  for (const { id } of kept) photos[known.get(id)] = id;
-  for (const { id, name } of files) {
-    if (keptIds.has(id)) continue;
-    let label = name;
-    for (let n = 2; Object.hasOwn(photos, label); n++) label = `${name} (${n})`; // Drive allows repeated names
-    photos[label] = id;
-  }
-  return photos;
-}
 // Lists a folder that is shared by link. The key cannot read private Drive files.
 async function sharedFiles(folder, prefix = '', depth = 0) {
   const files = [], inner = [];
@@ -1122,7 +1157,8 @@ async function updatePhotos(ev) {
   try {
     const files = e.private ? (await script({ action: 'scan', folder: e.folder })).files : await sharedFiles(e.folder);
     if (!files.length) throw new Error('no photos found in the folder, so nothing was changed');
-    await F.updateDoc(F.doc(db, 'events', id), { photos: byName(files, e.photos) });
+    const { photos, renamed } = byName(files, e.photos);
+    await F.updateDoc(F.doc(db, 'events', id), { photos, ...(e.renamed || Object.keys(renamed).length ? { renamed } : {}) });
     say(`${files.length} photos loaded`);
   } catch (e) { fail(e); }
   b.disabled = false;
@@ -1131,7 +1167,13 @@ async function updatePhotos(ev) {
 async function removeEvent() {
   const id = eventId;
   if (!confirm(`Delete "${event().title}"? Everyone loses access, and the selections and shared groups are gone. Photos in Google Drive are not touched.`)) return;
-  try { openEvent(''); await dropGroups(id); await F.deleteDoc(F.doc(db, 'events', id)); } catch (e) { fail(e); }
+  try {
+    const ref = F.doc(db, 'events', id), batch = F.writeBatch(db); // all of it goes, or nothing
+    for (const { docs } of await Promise.all([hostedGroups(id), F.getDocsFromServer(F.collection(ref, 'picks'))])) for (const d of docs) batch.delete(d.ref);
+    batch.delete(ref);
+    openEvent('');
+    await batch.commit();
+  } catch (e) { fail(e); }
 }
 
 // Makes the login with a password nobody knows; the emailed link lets only the inbox owner set a real one.
@@ -1213,14 +1255,16 @@ $('event').onsubmit = async ev => {
   try {
     let id = editing;
     if (e) {
-      const gone = e.people.filter(p => !people.includes(p));
-      await F.updateDoc(F.doc(db, 'events', id), { title, people, labels, due });
-      if (gone.length) await dropGroups(id, gone);
+      // Together, so nobody loses the event but keeps a group. This also closes groups left open before.
+      const batch = F.writeBatch(db).update(F.doc(db, 'events', id), { title, people, labels, due });
+      for (const d of (await hostedGroups(id)).docs) if (!people.includes(d.data().ownerEmail)) batch.delete(d.ref);
+      await batch.commit();
     }
     else {
       const found = await readFolder(folder);
       if (!found.files.length) throw { say: 'No photos found. Share the folder as "Anyone with the link" and check that it has photos in it.' };
-      id = (await F.addDoc(F.collection(db, 'events'), { owner: uid, ownerEmail: user, title, folder, private: found.private, photos: byName(found.files), people, labels, due })).id;
+      id = uid + F.doc(F.collection(db, 'events')).id.slice(0, 10); // the rules want the maker's id first, so nobody can take the place of a deleted event
+      await F.setDoc(F.doc(db, 'events', id), { owner: uid, ownerEmail: user, title, folder, private: found.private, photos: byName(found.files).photos, people, labels, due });
     }
     const failed = [];
     for (const p of people) if (p !== user && !e?.people.includes(p)) try { await invite(p); } catch (err) { console.error(err); failed.push(p); }

@@ -27,16 +27,18 @@ holds logins, photo names and selections. Photos stay in Google Drive.
 2. Authentication: enable Email/Password and Google, keep sign-up on, and add the site to the authorized domains.
 3. Create the Firestore database, then `firebase deploy --only firestore:rules --project PROJECT_ID`, using a private
    copy of `firestore.rules` with the site owner's real email (see `live/`, which is not on GitHub).
-4. Enable the Google Drive API in the project and allow it on the Firebase browser key.
-5. For Restricted folders: at https://script.google.com, signed in as the site owner, make a project from the two files
+4. Authentication > Templates > Password reset > edit > Customize action URL: put the address of the site. Then a "verify your email"
+   link cannot confirm an account that someone else made with a client's email. The site opens the password links itself.
+5. Enable the Google Drive API in the project and allow it on the Firebase browser key.
+6. For Restricted folders: at https://script.google.com, signed in as the site owner, make a project from the two files
    in `drive-script/`. Deploy > Web app, run as **Me**, access **Anyone**. Put its URL in `driveScript` in `config.js`.
    After changing `Code.gs`, use Manage deployments > Edit > New version, so the URL stays the same.
-6. Publish this folder with GitHub Pages.
+7. Publish this folder with GitHub Pages.
 
 Free limits to know: Firebase sends a limited number of emails a day, and an event can hold about 10,000 photos.
 
 ## Check
 
-After changing `app.js`, `film.js` or `style.css`, run `node test.mjs --stamp` so browsers fetch the new files.
+After changing a `.js` file of the site or `style.css`, run `node test.mjs --stamp` so browsers fetch the new files.
 
 `firebase emulators:exec --project demo-wedding "node test.mjs"` (needs Java 21+)

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import vm from 'node:vm';
 
-export function fakeDrive(folders, image, sent = []) { // emails end up in sent
+export function fakeDrive(folders, image, sent = [], quota = 100) { // emails end up in sent
   const cache = new Map();
   // folders: { folderId: { photoId: name, subfolderId: { name, photos: { photoId: name } } } }
   const each = items => ({ hasNext: () => items.length > 0, next: () => items.shift() });
@@ -32,7 +32,8 @@ export function fakeDrive(folders, image, sent = []) { // emails end up in sent
     },
     ScriptApp: { getOAuthToken: () => 'owner' },
     Utilities: { base64Encode: b => Buffer.from(b).toString('base64'), base64DecodeWebSafe: s => Buffer.from(s, 'base64url'), newBlob: b => ({ getDataAsString: () => b.toString() }) },
-    MailApp: { sendEmail: m => sent.push(m) }, console,
+    MailApp: { sendEmail: m => sent.push(m), getRemainingDailyQuota: () => quota - sent.length }, console,
+    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     CacheService: { getScriptCache: () => ({ get: k => cache.get(k) ?? null, put: (k, v) => cache.set(k, v) }) },
     ContentService: { MimeType: {}, createTextOutput: text => ({ setMimeType: () => text }) },
   });

@@ -88,12 +88,20 @@ const safe = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';
 // Names typed by people: one line, and no web addresses, so nobody can send their own links from this mailbox.
 const typed = s => String(s || '').replace(/\s+/g, ' ').replace(/https?:\/\/|www\./gi, '').replace(/\.(?=[a-z]{2})/gi, '. ').trim().slice(0, 100);
 
-// True when this was done too often in the last 6 hours.
+// True when this was done too often in the last 6 hours. One at a time, so many requests at once are all counted.
 function tooMany(key, max) {
-  const cache = CacheService.getScriptCache(), n = +(cache.get(key) || 0) + 1;
-  cache.put(key, String(n), 21600);
-  return n > max;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const cache = CacheService.getScriptCache(), n = +(cache.get(key) || 0) + 1;
+    cache.put(key, String(n), 21600);
+    return n > max;
+  } finally { lock.releaseLock(); }
 }
+// Anyone can ask for a password or confirmation email, for any number of addresses. Those stop while this many
+// emails are left for the day, so they can never use up the invitations of photographers.
+const KEEP_FOR_INVITES = 50;
+const onlyInvitesLeft = () => MailApp.getRemainingDailyQuota() <= KEEP_FOR_INVITES;
 
 // A one-time link from Firebase. Only a project owner may read it; nothing of it goes back to the browser.
 function oneTimeLink(requestType, email) {
@@ -108,7 +116,7 @@ function oneTimeLink(requestType, email) {
 
 function sendReset(email) {
   if (!isEmail(email)) return { error: 'Invalid request.' };
-  if (tooMany('to:' + email, 5)) return { error: 'Too many emails.' };
+  if (onlyInvitesLeft() || tooMany('to:' + email, 5)) return { error: 'Too many emails.' };
   const link = oneTimeLink('PASSWORD_RESET', email);
   if (link) send(email, {
     subject: 'Set your Pick My Frames password', title: 'Set your password',
@@ -121,7 +129,7 @@ function sendVerify(token) {
   // The rules refuse an unconfirmed person with 403. Only a made-up or expired token gets 401.
   if (![200, 403, 404].includes(ask('role/owner', token).getResponseCode())) return { error: 'Please sign in again.' };
   const email = claims(token).email;
-  if (!isEmail(email) || tooMany('to:' + email, 5)) return { error: 'Too many emails.' };
+  if (!isEmail(email) || onlyInvitesLeft() || tooMany('to:' + email, 5)) return { error: 'Too many emails.' };
   const link = oneTimeLink('VERIFY_EMAIL', email);
   if (!link) return { error: 'No such account.' };
   send(email, {

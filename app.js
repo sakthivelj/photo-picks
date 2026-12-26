@@ -1,6 +1,6 @@
-import { firebaseConfig, driveScript } from './config.js?v=b5a09151';
-import { groups, byName, baseOf } from './groups.js?v=b5a09151';
-import * as Face from './face.js?v=b5a09151';
+import { firebaseConfig, driveScript } from './config.js?v=f6b3a2bf';
+import { groups, byName, baseOf } from './groups.js?v=f6b3a2bf';
+import * as Face from './face.js?v=f6b3a2bf';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
 
@@ -152,13 +152,12 @@ const start = () => A.onAuthStateChanged(auth, async u => {
   if (!u.emailVerified) return askToConfirm();
   // The rules read the login token, which can be older than the confirmation.
   try { if (!(await u.getIdTokenResult()).claims.email_verified) await u.getIdToken(true); } catch (e) { console.error(e); } // offline: the saved copy still opens
-  const events = F.collection(db, 'events');
-  watch('mine', F.query(events, F.where('owner', '==', uid)));
-  watch('invited', F.query(events, F.where('people', 'array-contains', user)));
-  watch('groups', F.query(F.collection(db, 'groups'), F.where('owner', '==', uid)));
-  watch('inGroups', F.query(F.collection(db, 'groups'), F.where('people', 'array-contains', user)));
+  for (const key of LISTS) watch(key, listQuery(key));
   draw();
 });
+
+const listQuery = key => F.query(F.collection(db, /groups/i.test(key) ? 'groups' : 'events'),
+  ['mine', 'groups'].includes(key) ? F.where('owner', '==', uid) : F.where('people', 'array-contains', user));
 
 function askToConfirm() {
   booted();
@@ -301,10 +300,12 @@ function selected(e) {
   });
 }
 
+// The photographer can turn downloads off for everyone else. It hides the buttons; the folder itself stays shared by link.
+const canSave = e => !e.private && (e.downloads !== false || (e.host || e.owner) === uid);
 // Restricted folders cannot be read at full size, so their events have no buttons.
 // keep: everything that may stay in the folder from before, when that is more than the list.
 function saveButtons(list, keep = list) {
-  if (event().private) return [];
+  if (!canSave(event())) return [];
   return [button('Copy to Google Drive', () => copyToDrive(list(), keep())), button('Download', () => download(list(), keep()))].map(b => Object.assign(b, { disabled: !list().length }));
 }
 
@@ -338,7 +339,8 @@ function drawHome() {
     ...(lists.mine.size ? [el('div', 'head', '', el('h2', '', 'My events'), make), tiles(lists.mine)]
       : [el('div', 'empty', '', el('h2', '', 'Create your first event'),
           el('p', '', 'Add a wedding, link its Google Drive folder, and invite the people who will choose the photos.'), make,
-          ...(invited.size || lists.inGroups.size ? [] : [el('p', 'help', `Waiting for photos to choose? Ask your photographer to invite ${user}.`)]))]));
+          ...(invited.size || lists.inGroups.size ? [] : [el('p', 'help', `Waiting for photos to choose? Ask your photographer to invite ${user}.`)]))]),
+    el('div', 'quiet', '', button('Delete my account', askErase)));
 }
 
 // ---------- My profile ----------
@@ -677,7 +679,7 @@ async function shareInGroup(into = '') {
     try {
       let id = to;
       if (to) await F.setDoc(F.doc(db, 'groups', to), { photos }, { merge: true });
-      else id = (await F.addDoc(F.collection(db, 'groups'), { owner: uid, ownerEmail: user, event: from, host: event().owner, title, photos, people: [], labels: { [user]: myName() || nameOf(event(), user) } })).id;
+      else id = (await F.addDoc(F.collection(db, 'groups'), { owner: uid, ownerEmail: user, event: from, host: event().owner, ...(event().downloads === false && { downloads: false }), title, photos, people: [], labels: { [user]: myName() || nameOf(event(), user) } })).id;
       $('sharer').close();
       openEvent(id);
       if (!to) askInvite();
@@ -749,7 +751,7 @@ function drawPanels() {
     const n = chosen(e, user, eventId);
     $('status').textContent = notice || `${n} of ${names.length} selected · ${mine().pending ? 'Saving…' : 'Saved'}`;
     if (!runs(e)) parts.push(el('div', 'panel', '', topOf(e, `${n} of ${names.length} photos selected by you`, [...saveButtons(mySelection), ...(e.private ? [] : [button('Share in a group', () => shareInGroup())]),
-      ...(e.people.length < MAX ? [button('Invite someone', askInvite)] : [])]), el('p', 'help', 'Your photographer sees your selection live. You can select and unselect photos at any time.')));
+      ...(e.people.length < MAX ? [button('Invite someone', askInvite)] : [])]), el('p', 'help', 'Your photographer sees your selection live. You can select and unselect photos at any time.' + (e.downloads === false ? ' Your photographer has turned off downloads.' : ''))));
   }
   box.replaceChildren(...parts);
 }
@@ -1184,12 +1186,16 @@ async function removeEvent() {
   const id = eventId;
   if (!confirm(`Delete "${event().title}"? Everyone loses access, and the selections and shared groups are gone. Photos in Google Drive are not touched.`)) return;
   try {
-    const ref = F.doc(db, 'events', id), batch = F.writeBatch(db); // all of it goes, or nothing
-    for (const { docs } of await Promise.all([hostedGroups(id), F.getDocsFromServer(F.collection(ref, 'picks'))])) for (const d of docs) batch.delete(d.ref);
-    batch.delete(ref);
+    const batch = await wholeEvent(id);
     openEvent('');
     await batch.commit();
   } catch (e) { fail(e); }
+}
+// Deletes an event with its selections and groups: all of it goes, or nothing.
+async function wholeEvent(id) {
+  const ref = F.doc(db, 'events', id), batch = F.writeBatch(db);
+  for (const { docs } of await Promise.all([hostedGroups(id), F.getDocsFromServer(F.collection(ref, 'picks'))])) for (const d of docs) batch.delete(d.ref);
+  return batch.delete(ref);
 }
 
 // Makes the login with a password nobody knows; a password link lets only the inbox owner set a real one.
@@ -1214,7 +1220,7 @@ async function remind(e, email) {
   } catch (err) { if (err.name !== 'AbortError') fail(err); }
 }
 
-let editing = '';
+let editing = '', listed = []; // the event being edited, and its people when the form was opened
 const MAX = 10; // the same limit is in firestore.rules
 function rows(n) {
   const box = $('people');
@@ -1250,7 +1256,10 @@ function edit(id = '') {
   $('folder').required = !e;
   $('eventName').value = e ? e.title : '';
   $('due').value = e?.due || '';
-  rows(e ? e.people.length : 2);
+  $('downloadsPart').hidden = !!e?.private;
+  $('downloads').checked = e?.downloads !== false;
+  listed = e ? e.people : [];
+  rows(e ? e.people.length : 2); // nobody is left when everyone deleted their account
   if (e) e.people.forEach((p, i) => { const [name, email] = $('people').children[i].querySelectorAll('input'); name.value = e.labels[p] || ''; email.value = p; });
   $('editor').showModal();
 }
@@ -1259,11 +1268,13 @@ $('event').onsubmit = async ev => {
   const wrong = text => { $('eventError').textContent = text; }, e = editing ? lists.mine.get(editing) : null;
   wrong('');
   const typed = [...$('people').children].map(row => [...row.querySelectorAll('input')].map(i => i.value.trim()));
-  const people = typed.map(([, email]) => email.toLowerCase()), title = $('eventName').value.trim(), due = $('due').value;
+  const people = typed.map(([, email]) => email.toLowerCase()), title = $('eventName').value.trim(), due = $('due').value, downloads = $('downloads').checked;
   const labels = Object.fromEntries(typed.flatMap(([name], i) => name ? [[people[i], name]] : []));
   if (new Set(people).size < people.length) return wrong('Two people have the same email.');
   if (people.some(p => p.includes('/'))) return wrong('An email has a character that is not allowed.');
-  if (e && e.people.some(p => !people.includes(p)) && !confirm('People you removed lose access, and groups they shared are closed. Continue?')) return;
+  // Someone who deleted their account meanwhile must not be invited again by saving.
+  if (e && listed.some(p => people.includes(p) && !e.people.includes(p))) return wrong('Someone left this event while you were editing. Press Cancel and open Edit event again.');
+  if (e && e.people.some(p => !people.includes(p)) && !confirm('People you removed lose access. Their selections and the groups they shared are deleted. Continue?')) return;
   const folder = e ? e.folder : folderId($('folder').value);
   if (!folder) return wrong('That is not a Google Drive folder link.');
   const label = $('save').textContent;
@@ -1273,15 +1284,19 @@ $('event').onsubmit = async ev => {
     let id = editing;
     if (e) {
       // Together, so nobody loses the event but keeps a group. This also closes groups left open before.
-      const batch = F.writeBatch(db).update(F.doc(db, 'events', id), { title, people, labels, due });
-      for (const d of (await hostedGroups(id)).docs) if (!people.includes(d.data().ownerEmail)) batch.delete(d.ref);
+      const batch = F.writeBatch(db).update(F.doc(db, 'events', id), { title, people, labels, due, downloads });
+      for (const p of e.people) if (!people.includes(p)) batch.delete(F.doc(db, 'events', id, 'picks', p));
+      for (const d of (await hostedGroups(id)).docs) {
+        if (!people.includes(d.data().ownerEmail)) batch.delete(d.ref);
+        else if ((d.data().downloads !== false) !== downloads) batch.update(d.ref, { downloads });
+      }
       await batch.commit();
     }
     else {
       const found = await readFolder(folder);
       if (!found.files.length) throw { say: 'No photos found. Share the folder as "Anyone with the link" and check that it has photos in it.' };
       id = uid + F.doc(F.collection(db, 'events')).id.slice(0, 10); // the rules want the maker's id first, so nobody can take the place of a deleted event
-      await F.setDoc(F.doc(db, 'events', id), { owner: uid, ownerEmail: user, title, folder, private: found.private, photos: byName(found.files).photos, people, labels, due });
+      await F.setDoc(F.doc(db, 'events', id), { owner: uid, ownerEmail: user, title, folder, private: found.private, photos: byName(found.files).photos, people, labels, due, downloads });
     }
     const failed = [];
     for (const p of people) if (p !== user && !e?.people.includes(p)) try { await invite(p, id); } catch (err) { console.error(err); failed.push(p); }
@@ -1299,6 +1314,9 @@ const saving = () => [...picks.values()].some(p => p[user]?.pending);
 addEventListener('beforeunload', e => { if (saving()) e.preventDefault(); });
 $('out').onclick = async () => {
   if (saving()) return void ($('error').textContent = 'Still saving. Wait until it finishes, then sign out.');
+  await signOut();
+};
+async function signOut() { // and leaves nothing on this device
   try {
     leaving = true;
     for (const key of Object.keys(localStorage)) if (/^(last|face|face2|seen|not|people):/.test(key)) localStorage.removeItem(key);
@@ -1310,4 +1328,66 @@ $('out').onclick = async () => {
     await Promise.race([F.clearIndexedDbPersistence(db), new Promise(r => setTimeout(r, 3000))]);
   } catch (e) { console.error(e); }
   location.reload();
+}
+
+// ---------- Deleting my account ----------
+const viaGoogle = () => auth.currentUser.providerData.some(p => p.providerId === 'google.com');
+function askErase() {
+  const many = (n, one, more) => n ? [`${n} ${n === 1 ? one : more}`] : [];
+  const invited = [...lists.invited.values()].filter(e => !runs(e)).length;
+  $('erase').reset();
+  $('eraseNote').textContent = '';
+  $('eraseList').replaceChildren(...[`Your login ${user}`,
+    ...many(lists.mine.size, 'event you made, with everyone\'s selections', 'events you made, with everyone\'s selections'),
+    ...many(invited, 'selection you made for a photographer. They can no longer see it', 'selections you made for photographers. They can no longer see them'),
+    ...many(lists.groups.size, 'group you shared', 'groups you shared'),
+    'Faces and names saved on this device'].map(text => el('li', '', text)));
+  $('erasePassPart').hidden = viaGoogle();
+  $('erasePass').required = !viaGoogle();
+  $('eraseGoogle').hidden = !viaGoogle();
+  $('eraser').showModal();
+}
+$('eraseCancel').onclick = () => $('eraser').close();
+// Escape does not stop a deletion. Chrome closes the window anyway the second time, so it opens again.
+$('eraser').oncancel = ev => { if ($('eraseGo').disabled) ev.preventDefault(); };
+$('eraser').onclose = () => { if ($('eraseGo').disabled) $('eraser').showModal(); };
+$('erase').onsubmit = async ev => {
+  ev.preventDefault();
+  const note = text => { $('eraseNote').textContent = text; }, me = auth.currentUser;
+  if (saving()) return note('Still saving. Wait until it finishes, then try again.');
+  $('eraseGo').disabled = $('eraseCancel').disabled = true;
+  note('');
+  try {
+    // First, because Firebase deletes a login only shortly after signing in. A wrong password then deletes nothing.
+    if (viaGoogle()) {
+      const google = new A.GoogleAuthProvider();
+      google.setCustomParameters({ login_hint: user });
+      await A.reauthenticateWithPopup(me, google);
+    } else await A.reauthenticateWithCredential(me, A.EmailAuthProvider.credential(user, $('erasePass').value));
+    note('Deleting. Keep this page open.');
+    await eraseData();
+    leaving = true;
+    await A.deleteUser(me); // last, so after a problem the person can still sign in and try again
+  } catch (e) {
+    leaving = false;
+    console.error(e);
+    $('eraseGo').disabled = $('eraseCancel').disabled = false;
+    return note(['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(e.code) ? ''
+      : ['auth/invalid-credential', 'auth/wrong-password'].includes(e.code) ? 'Wrong password. Nothing was deleted.'
+      : e.code === 'auth/user-mismatch' ? `Choose the Google account ${user}. Nothing was deleted.`
+      : e.code === 'auth/popup-blocked' ? 'Your browser blocked the Google window. Allow pop-ups for this site and try again.'
+      : explain(e) + ' Your account is not deleted yet. Try again.');
+  }
+  await signOut();
 };
+// Asked from the server, because the copy on this device can be old.
+async function eraseData() {
+  const ask = async key => (await F.getDocsFromServer(listQuery(key))).docs;
+  const leave = (batch, ref) => batch.update(ref, 'people', F.arrayRemove(user), new F.FieldPath('labels', user), F.deleteField());
+  for (const d of await ask('mine')) await (await wholeEvent(d.id)).commit();
+  // Asked only now, because groups of those events are gone with them.
+  const [invited, groups, inGroups] = await Promise.all(['invited', 'groups', 'inGroups'].map(ask));
+  for (const d of groups) await F.deleteDoc(d.ref);
+  for (const d of invited) await leave(F.writeBatch(db).delete(F.doc(d.ref, 'picks', user)), d.ref).commit();
+  for (const d of inGroups) if (!runs(d.data())) await leave(F.writeBatch(db), d.ref).commit();
+}

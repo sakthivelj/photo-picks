@@ -31,12 +31,16 @@ let part = null; // the section shown; null means all of them
 let ids = {}, names = [], shown = [], order = [], current;
 const cards = new Map(), bigs = new Map();
 
-const event = () => lists.mine?.get(eventId) || lists.invited?.get(eventId);
+// A group is a set of photos that a client shares with friends. It opens like an event, but nobody selects in it.
+const LISTS = ['mine', 'invited', 'groups', 'inGroups'];
+const ready = () => LISTS.every(key => lists[key]);
+const event = () => LISTS.map(key => lists[key]?.get(eventId)).find(Boolean);
+const isGroup = e => !!e?.host;
 const runs = e => e?.owner === uid;
 const isGuest = e => !!e?.people.includes(user);
 const pickOf = (id, email) => picks.get(id)?.[email] || { ids: {} };
 const mine = () => pickOf(eventId, user);
-const canPick = () => isGuest(event());
+const canPick = () => isGuest(event()) && !isGroup(event());
 // A photo from a subfolder is named "Haldi / IMG_001.jpg"; the part before the slash is its section.
 const partOf = name => name.includes(' / ') ? name.slice(0, name.indexOf(' / ')) : '';
 const baseOf = name => name.includes(' / ') ? name.slice(name.indexOf(' / ') + 3) : name;
@@ -121,6 +125,8 @@ A.onAuthStateChanged(auth, u => {
   const events = F.collection(db, 'events');
   watch('mine', F.query(events, F.where('owner', '==', uid)));
   watch('invited', F.query(events, F.where('people', 'array-contains', user)));
+  watch('groups', F.query(F.collection(db, 'groups'), F.where('owner', '==', uid)));
+  watch('inGroups', F.query(F.collection(db, 'groups'), F.where('people', 'array-contains', user)));
   draw();
 });
 
@@ -148,7 +154,7 @@ function watch(key, query) {
     // The rules can only answer for an event once the server has it.
     for (const d of s.docs) if (!d.metadata.hasPendingWrites) onServer.add(d.id);
     lists[key] = new Map(s.docs.map(d => [d.id, d.data()]));
-    if (!lists.mine || !lists.invited) return;
+    if (!ready()) return;
     const all = new Set([...lists.mine.keys(), ...lists.invited.keys()]);
     for (const [id, stop] of stopPicks) if (!all.has(id)) { stop(); stopPicks.delete(id); picks.delete(id); }
     for (const id of all) if (!stopPicks.has(id) && onServer.has(id)) watchPicks(id);
@@ -207,13 +213,14 @@ function refresh() {
 }
 
 function draw() {
-  const e = event(), ready = lists.mine && lists.invited;
+  const e = event();
   $('home').hidden = !eventId;
   $('title').textContent = e?.title || 'Pick My Frames';
   $('status').textContent = notice;
-  if (!ready) return void ($('main').textContent = 'Loading…');
+  if (!ready()) return void ($('main').textContent = 'Loading…');
   if (!eventId) return drawHome();
-  if (!e) return void $('main').replaceChildren(el('div', 'empty', '', el('p', '', `This event is not shared with ${user}. Ask your photographer which email they used.`)));
+  if (!e) return void $('main').replaceChildren(el('div', 'empty', '', el('p', '', `This event is not shared with ${user}. Ask the person who invited you which email they used.`)));
+  if (isGroup(e)) return drawGroup(e);
   if (!picks.has(eventId)) return void ($('main').textContent = 'Loading…');
   seen(eventId);
   tab ||= runs(e) ? 'sel' : 'all';
@@ -242,18 +249,24 @@ function selected(e) {
   const by = groups(names, e.people.map(p => pickOf(eventId, p).ids));
   shown = by.flatMap(g => g.names);
   if (!shown.length) return [el('p', 'help', 'No photos selected yet. They appear here as soon as someone selects one.')];
-  return by.filter(g => g.names.length).map(({ count, names }) => {
+  return by.filter(g => g.names.length).map(({ count, names }, _, sections) => {
     const copy = button('Copy photo names', () => navigator.clipboard.writeText(names.join('\n')).then(() => { copy.textContent = 'Copied'; }, fail));
     const title = e.people.length === 1 ? 'Selected' : count === e.people.length ? 'Selected by everyone' : `Selected by ${count} of ${e.people.length}`;
-    const save = runs(e) && !e.private ? [button('Download', () => download(names), 'main'), button('Copy to Google Drive', () => copyToDrive(names))] : [];
+    const save = sections.length > 1 ? saveButtons(() => names) : []; // with one section, the buttons at the top do the same
     return el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${names.length})`), ...save, copy), el('div', 'grid', '', ...names.map(card)));
   });
+}
+
+// Restricted folders cannot be read at full size, so their events have no buttons.
+function saveButtons(list) {
+  if (event().private) return [];
+  return [button('Copy to Google Drive', () => copyToDrive(list())), button('Download', () => download(list()))].map(b => Object.assign(b, { disabled: !list().length }));
 }
 
 function drawHome() {
   if (document.activeElement?.id === 'myName') return; // do not wipe a name being typed; leaving the box redraws
   const tile = (id, e) => {
-    const state = `${(runs(e) ? pickedByAny(id, e).length : chosen(e, user, id))} selected so far`;
+    const state = isGroup(e) ? runs(e) ? `Shared with ${e.people.length} ${e.people.length === 1 ? 'person' : 'people'}` : `Shared by ${nameOf(e, e.ownerEmail)}` : `${(runs(e) ? pickedByAny(id, e).length : chosen(e, user, id))} selected so far`;
     const b = button('', () => openEvent(id), 'event');
     b.append(...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', '', state));
     return b;
@@ -261,11 +274,12 @@ function drawHome() {
   const tiles = map => el('div', 'events', '', ...[...map].sort((a, b) => a[1].title.localeCompare(b[1].title)).map(([id, e]) => tile(id, e)));
   const invited = new Map([...lists.invited].filter(([, e]) => !runs(e)));
   const make = button('New event', () => edit(), 'main');
-  $('main').replaceChildren(profile(), ...(invited.size ? [el('div', 'head', '', el('h2', '', 'You are invited to choose')), tiles(invited)] : []),
+  const section = (title, map) => map.size ? [el('div', 'head', '', el('h2', '', title)), tiles(map)] : [];
+  $('main').replaceChildren(profile(), ...section('Shared with you', lists.inGroups), ...section('My groups', lists.groups), ...(invited.size ? [el('div', 'head', '', el('h2', '', 'You are invited to choose')), tiles(invited)] : []),
     ...(lists.mine.size ? [el('div', 'head', '', el('h2', '', 'My events'), make), tiles(lists.mine)]
       : [el('div', 'empty', '', el('h2', '', 'Create your first event'),
           el('p', '', 'Add a wedding, link its Google Drive folder, and invite the people who will choose the photos.'), make,
-          ...(invited.size ? [] : [el('p', 'help', `Waiting for photos to choose? Ask your photographer to invite ${user}.`)]))]));
+          ...(invited.size || lists.inGroups.size ? [] : [el('p', 'help', `Waiting for photos to choose? Ask your photographer to invite ${user}.`)]))]));
 }
 
 // ---------- My profile ----------
@@ -295,19 +309,23 @@ function faceButtons() {
 // ---------- Photos of me ----------
 let pointing = false; // choosing my face from the event's photos
 let hunt; // { far: photo id -> how different its closest face is from mine, running, failed }
+// Photos looked at before are remembered on this device.
+function startHunt(face) {
+  if (hunt) return hunt.loaded;
+  const h = hunt = { far: new Map(), running: false, failed: 0 };
+  return h.loaded = Face.kept(Object.values(ids)).then(known => { for (const [id, faces] of known) h.far.set(id, Face.closest(faces, face.maps)); }, console.error)
+    .then(() => { h.ready = true; if (h === hunt && tab === 'me') draw(); });
+}
+const distance = (name, no) => no.has(ids[name]) ? 9 : hunt.far.get(ids[name]) ?? 9;
 function photosOfMe() {
   shown = [];
   const face = myFace();
   if (!face) return [el('div', 'empty', '', el('h2', '', 'Find photos of you'),
     el('p', '', 'Scan your face once, and this page finds the photos you are in.'),
     el('p', 'help', 'Your camera picture and face map stay on this device. They are not uploaded.'), el('div', 'row', '', button('Scan my face', scan, 'main'), button('Choose from these photos', point)))];
-  if (!hunt) {
-    const h = hunt = { far: new Map(), running: false, failed: 0 };
-    Face.kept(Object.values(ids)).then(known => { for (const [id, faces] of known) h.far.set(id, Face.closest(faces, face.maps)); }, console.error)
-      .then(() => { h.ready = true; if (h === hunt && tab === 'me') draw(); });
-  }
+  startHunt(face);
   if (!hunt.ready) return [el('p', 'help', 'Loading…')];
-  const all = inPart(), left = all.filter(n => !hunt.far.has(ids[n])).length, no = new Set(read('not:' + uid)), how = n => no.has(ids[n]) ? 9 : hunt.far.get(ids[n]) ?? 9;
+  const all = inPart(), left = all.filter(n => !hunt.far.has(ids[n])).length, no = new Set(read('not:' + uid)), how = n => distance(n, no);
   // In the order they were found while searching, so photos do not jump about. Best match first at the end.
   const place = new Map([...hunt.far.keys()].map((id, i) => [id, i]));
   const found = all.filter(n => how(n) < Face.MAYBE).sort((a, b) => hunt.running ? place.get(ids[a]) - place.get(ids[b]) : how(a) - how(b));
@@ -494,17 +512,127 @@ $('scanPoint').onclick = point;
 $('scanCancel').onclick = () => $('scanner').close();
 $('scanner').onclose = () => { scanning++; };
 
+// ---------- Groups ----------
+const mySelection = () => names.filter(n => mine().ids[n]);
+function drawGroup(e) {
+  seen(eventId);
+  shown = names;
+  const photosText = `${names.length} ${names.length === 1 ? 'photo' : 'photos'}`;
+  const panel = runs(e) ? el('div', 'panel', '',
+    el('div', 'head', '', el('h2', '', `${photosText} shared with ${e.people.length} ${e.people.length === 1 ? 'person' : 'people'}`), ...(e.people.length < GROUP_MAX ? [button('Share with someone', askInvite, 'main')] : []),
+      ...(lists.invited.has(e.event) ? [button('Add photos', addPhotos)] : []), ...saveButtons(() => names), button('Delete group', removeGroup)),
+    ...(e.people.length ? [] : [el('p', 'help', 'Only you can see this group. Share it by typing the email of a friend.')]),
+    ...e.people.map(p => el('div', 'person', '', el('div', '', '', el('b', '', nameOf(e, p)), el('small', '', nameOf(e, p) === p ? '' : p)), button('Send link', () => remind(e, p)), button('Remove', () => removePerson(p)))))
+    : el('div', 'panel', '', el('div', 'head', '', el('h2', '', `${photosText} from ${nameOf(e, e.ownerEmail)}`), ...saveButtons(() => names)));
+  $('main').replaceChildren(el('div', '', '', ...(copying ? [copying.panel] : [])), panel,
+    el('div', 'grid', '', ...names.map(n => runs(e) ? el('div', '', '', card(n), el('div', 'verdict', '', button('Remove from group', () => dropPhoto(n)))) : card(n))));
+  $('main').firstChild.id = 'panels';
+  marks();
+}
+const docOf = (id, e) => F.doc(db, isGroup(e) ? 'groups' : 'events', id);
+const dropPhoto = name => F.updateDoc(docOf(eventId, event()), new F.FieldPath('photos', name), F.deleteField()).catch(fail);
+function removePerson(p) {
+  if (confirm(`Remove ${nameOf(event(), p)} from this group?`)) F.updateDoc(docOf(eventId, event()), 'people', F.arrayRemove(p), new F.FieldPath('labels', p), F.deleteField()).catch(fail);
+}
+function removeGroup() {
+  const id = eventId, e = event();
+  if (!confirm(`Delete "${e.title}"? Nobody can open it any more. The event and its photos are not touched.`)) return;
+  openEvent('');
+  F.deleteDoc(docOf(id, e)).catch(fail);
+}
+function addPhotos() {
+  const id = eventId;
+  openEvent(event().event);
+  shareInGroup(id);
+}
+
+// Puts my selected photos, or the photos of me, in a new group or in one I made before.
+async function shareInGroup(into = '') {
+  const face = myFace(), from = eventId;
+  if (face) await startHunt(face);
+  if (from !== eventId) return;
+  const no = new Set(read('not:' + uid)), of = { shareMine: mySelection(), shareMe: face ? names.filter(n => distance(n, no) < Face.SURE) : [] };
+  $('share').reset();
+  $('shareError').textContent = '';
+  for (const [id, list] of Object.entries(of)) { $(id).disabled = !list.length; $(id + 'Count').textContent = `(${list.length})`; }
+  $('shareMine').checked = of.shareMine.length > 0;
+  $('shareMe').checked = !of.shareMine.length && of.shareMe.length > 0;
+  $('shareHelp').hidden = of.shareMe.length > 0;
+  $('shareTo').replaceChildren(new Option('New group', ''), ...[...lists.groups].filter(([, g]) => g.event === from).map(([id, g]) => new Option(g.title, id)));
+  $('shareTo').value = into;
+  $('shareTo').onchange();
+  $('share').onsubmit = async ev => {
+    ev.preventDefault();
+    const list = names.filter(n => Object.keys(of).some(id => $(id).checked && of[id].includes(n))), to = $('shareTo').value, title = $('shareName').value.trim();
+    if (!list.length) return void ($('shareError').textContent = 'Select some photos first, or search Photos of me.');
+    if (!to && !title) return void ($('shareError').textContent = 'Type a name for the group.');
+    const photos = Object.fromEntries(list.map(n => [n, ids[n]]));
+    $('shareSave').disabled = true;
+    try {
+      let id = to;
+      if (to) await F.setDoc(F.doc(db, 'groups', to), { photos }, { merge: true });
+      else id = (await F.addDoc(F.collection(db, 'groups'), { owner: uid, ownerEmail: user, event: from, host: event().owner, title, photos, people: [], labels: { [user]: myName() || nameOf(event(), user) } })).id;
+      $('sharer').close();
+      openEvent(id);
+      if (!to) askInvite();
+    } catch (e) { $('shareError').textContent = explain(e); }
+    $('shareSave').disabled = false;
+  };
+  $('sharer').showModal();
+}
+$('shareTo').onchange = () => { $('shareNew').hidden = !!$('shareTo').value; };
+$('shareCancel').onclick = () => $('sharer').close();
+
+// Adds one person by email: to a group, or to the whole event for an invited person.
+const GROUP_MAX = 50; // the same limit is in firestore.rules
+function askInvite() {
+  const e = event(), id = eventId, note = text => { $('inviteNote').textContent = text; };
+  $('inviteForm').reset();
+  note('');
+  $('inviteSend').hidden = true;
+  $('inviteTitle').textContent = isGroup(e) ? `Share "${e.title}"` : 'Invite someone to choose';
+  $('inviteHelp').textContent = isGroup(e) ? 'They see only the photos in this group.' : 'They see all photos of this event and can select too. Only the photographer can remove them. To show only some photos, share a group instead.';
+  $('inviteForm').onsubmit = async ev => {
+    ev.preventDefault();
+    const now = event(), email = $('inviteEmail').value.trim().toLowerCase(), name = $('inviteName').value.trim();
+    if (email === user) return note('That is your own email.');
+    if (now.people.includes(email)) return note('This person is already invited.');
+    if (email.includes('/')) return note('An email has a character that is not allowed.');
+    if (now.people.length >= (isGroup(now) ? GROUP_MAX : MAX)) return note('No more people can be added.');
+    $('inviteSave').disabled = true;
+    note('Working…');
+    try {
+      await F.updateDoc(docOf(id, now), 'people', F.arrayUnion(email), ...(name ? [new F.FieldPath('labels', email), name] : []));
+      const sent = await invite(email).then(() => true, e => console.error(e));
+      note(sent ? `${name || email} is invited. We sent them an email to set a password.` : `${name || email} is invited, but the email was not sent. Send them the link yourself.`);
+      $('inviteForm').reset();
+      $('inviteSend').hidden = false;
+      $('inviteSend').onclick = async () => { await remind(event(), email); note(notice); };
+    } catch (e) { note(explain(e)); }
+    $('inviteSave').disabled = false;
+  };
+  $('inviter').showModal();
+}
+$('inviteClose').onclick = () => $('inviter').close();
+
+// Groups end together with the event, or with the access of the person who made them.
+async function dropGroups(id, who) {
+  const found = await F.getDocs(F.query(F.collection(db, 'groups'), F.where('host', '==', uid), F.where('event', '==', id)));
+  await Promise.all(found.docs.filter(d => !who || who.includes(d.data().ownerEmail)).map(d => F.deleteDoc(d.ref)));
+}
+
 // The part above the photos: progress for the photographer, sending for a guest.
 function drawPanels() {
   const e = event(), box = $('panels');
   if (!e || !box) return;
+  if (isGroup(e)) return drawGroup(e);
   if (pointing) return box.replaceChildren(el('div', 'panel profile', '', el('div', '', '', el('h2', '', 'Which photo are you in?'), el('p', 'help', 'Tap a photo where your face is clear and looks at the camera. Then tap your face.')),
     button('Cancel', () => { pointing = false; tab = 'me'; draw(); })));
   $('tab-sel').textContent = `Selected photos (${pickedByAny(eventId, e).length})`;
   const parts = [];
   if (copying) parts.push(copying.panel);
   if (runs(e)) {
-    const head = el('div', 'head', '', el('h2', '', `${pickedByAny(eventId, e).length} of ${names.length} photos selected`),
+    const head = el('div', 'head', '', el('h2', '', `${pickedByAny(eventId, e).length} of ${names.length} photos selected`), ...saveButtons(() => pickedByAny(eventId, e)),
       button('Edit event', () => edit(eventId)), button('Update photos', updatePhotos), button('Delete event', removeEvent));
     parts.push(el('div', 'panel', '', head, ...(e.due ? [el('p', isLate(e) ? 'late' : 'help', dueText(e))] : []), ...e.people.map(p => {
       const { at } = pickOf(eventId, p), n = chosen(e, p, eventId);
@@ -515,7 +643,8 @@ function drawPanels() {
   if (isGuest(e)) {
     const n = chosen(e, user, eventId);
     $('status').textContent = notice || `${n} of ${names.length} selected · ${mine().pending ? 'Saving…' : 'Saved'}`;
-    if (!runs(e)) parts.push(el('div', 'panel', '', ...(e.due ? [el('p', isLate(e) ? 'late' : '', dueText(e))] : []), el('p', 'help', 'Your photographer sees your selection live. You can select and unselect photos at any time.')));
+    if (!runs(e)) parts.push(el('div', 'panel', '', el('div', 'head', '', el('h2', '', `${n} selected by you`), ...saveButtons(mySelection), ...(e.private ? [] : [button('Share in a group', () => shareInGroup())]),
+      ...(e.people.length < MAX ? [button('Invite someone', askInvite)] : [])), ...(e.due ? [el('p', isLate(e) ? 'late' : '', dueText(e))] : []), el('p', 'help', 'Your photographer sees your selection live. You can select and unselect photos at any time.')));
   }
   box.replaceChildren(...parts);
 }
@@ -648,8 +777,8 @@ async function download(list) {
   }, folder ? 3 : 1, folder ? `downloaded to the folder "${title}".` : 'downloaded. Look in your Downloads.');
 }
 
-// Copies into a folder in the photographer's own Google Drive. The drive.file permission lets this site see
-// only the files it made itself. A second app does the asking, so the photographer stays signed in here.
+// Copies into a folder in the person's own Google Drive. The drive.file permission lets this site see
+// only the files it made itself. A second app does the asking, so they stay signed in here.
 let driveAuth;
 async function askDrive() {
   if (!driveAuth) {
@@ -905,8 +1034,8 @@ async function updatePhotos(ev) {
 }
 async function removeEvent() {
   const id = eventId;
-  if (!confirm(`Delete "${event().title}"? Everyone loses access and the selections are gone. Photos in Google Drive are not touched.`)) return;
-  try { openEvent(''); await F.deleteDoc(F.doc(db, 'events', id)); } catch (e) { fail(e); }
+  if (!confirm(`Delete "${event().title}"? Everyone loses access, and the selections and shared groups are gone. Photos in Google Drive are not touched.`)) return;
+  try { openEvent(''); await dropGroups(id); await F.deleteDoc(F.doc(db, 'events', id)); } catch (e) { fail(e); }
 }
 
 // Makes the login with a password nobody knows; the emailed link lets only the inbox owner set a real one.
@@ -923,7 +1052,7 @@ async function invite(email) {
 }
 // The photographer's own chat or mail app says it better than an automatic email.
 async function remind(e, email) {
-  const text = `Hello ${e.labels[email] || ''}, please choose your photos for ${e.title}${e.due && !isLate(e) ? ' by ' + new Date(e.due + 'T00:00').toLocaleDateString([], { dateStyle: 'medium' }) : ''}: ${site}?e=${eventId}\nSign in with ${email}. First time? Continue with Google, or press "Get a password link".`;
+  const text = (isGroup(e) ? `Hello ${e.labels[email] || ''}, I shared photos with you in "${e.title}": ${site}?e=${eventId}` : `Hello ${e.labels[email] || ''}, please choose your photos for ${e.title}${e.due && !isLate(e) ? ' by ' + new Date(e.due + 'T00:00').toLocaleDateString([], { dateStyle: 'medium' }) : ''}: ${site}?e=${eventId}`) + `\nSign in with ${email}. First time? Continue with Google, or press "Get a password link".`;
   try {
     if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ text });
     else { await navigator.clipboard.writeText(text); say('Message copied. Paste it in WhatsApp or email.'); }
@@ -979,7 +1108,7 @@ $('event').onsubmit = async ev => {
   const labels = Object.fromEntries(typed.flatMap(([name], i) => name ? [[people[i], name]] : []));
   if (new Set(people).size < people.length) return wrong('Two people have the same email.');
   if (people.some(p => p.includes('/'))) return wrong('An email has a character that is not allowed.');
-  if (e && e.people.some(p => !people.includes(p)) && !confirm('People you removed lose access. Continue?')) return;
+  if (e && e.people.some(p => !people.includes(p)) && !confirm('People you removed lose access, and groups they shared are closed. Continue?')) return;
   const folder = e ? e.folder : folderId($('folder').value);
   if (!folder) return wrong('That is not a Google Drive folder link.');
   const label = $('save').textContent;
@@ -987,7 +1116,11 @@ $('event').onsubmit = async ev => {
   $('save').textContent = 'Working…';
   try {
     let id = editing;
-    if (e) await F.updateDoc(F.doc(db, 'events', id), { title, people, labels, due });
+    if (e) {
+      const gone = e.people.filter(p => !people.includes(p));
+      await F.updateDoc(F.doc(db, 'events', id), { title, people, labels, due });
+      if (gone.length) await dropGroups(id, gone);
+    }
     else {
       const found = await readFolder(folder);
       if (!found.files.length) throw { say: 'No photos found. Share the folder as "Anyone with the link" and check that it has photos in it.' };

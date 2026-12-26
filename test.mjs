@@ -59,6 +59,33 @@ assert.equal(await call(studio, 'PATCH', E, { due: str('x'.repeat(99)) }, mask('
 for (const [f, v] of [['owner', str(rival.uid)], ['folder', str('other-folder')], ['private', { booleanValue: true }]]) assert.equal(await call(studio, 'PATCH', E, { [f]: v }, mask(f)), 403);
 for (const who of [ann, rival, null]) assert.equal(await call(who, 'PATCH', E, { title: str('x') }, mask('title')), 403);
 
+// Someone invited can add people to the event, but not remove, rename or change anything else.
+const list = (...emails) => ({ arrayValue: { values: emails.map(str) } }), both = '?updateMask.fieldPaths=people&updateMask.fieldPaths=labels';
+assert.equal(await call(studio, 'PATCH', E, { labels: map({ 'bob@test.example': str('Bob') }) }, mask('labels')), 200);
+const eve = await person('eve@test.example'), more = [...guests, eve.email];
+for (const [who, people, labels] of [[ann, guests.slice(0, 2), { 'bob@test.example': str('Bob') }], [ann, more, { 'bob@test.example': str('Not Bob') }], [ann, more, {}],
+  [ann, [...more, ...Array(7).fill('a@b.co')], { 'bob@test.example': str('Bob') }], [eve, more, { 'bob@test.example': str('Bob') }], [typed, more, { 'bob@test.example': str('Bob') }]])
+  assert.equal(await call(who, 'PATCH', E, { people: list(...people), labels: map(labels) }, both), 403);
+assert.equal(await call(eve, 'GET', E), 403);
+assert.equal(await call(ann, 'PATCH', E, { people: list(...more), labels: map({ 'bob@test.example': str('Bob'), [eve.email]: str('Eve') }) }, both), 200);
+assert.equal(await call(eve, 'GET', E), 200);
+
+// A group shows its photos to the invited friends only, and does not open the event.
+const friend = await person('friend@test.example'), G = 'groups/anngroup1234';
+const group = (by, more) => ({ owner: str(by.uid), ownerEmail: str(by.email), event: str('studioevent1'), host: str(studio.uid), title: str('Friends'), photos: map({ a: str('photo-a') }), labels: map({}), people: list(friend.email), ...more });
+for (const [who, bad] of [[rival, group(rival)], [typed, group(typed)], [null, group(ann)], [bob, group(ann)], [ann, group(ann, { host: str(ann.uid) })], [ann, group(ann, { event: str('missing12345') })],
+  [ann, group(ann, { people: list(...Array(51).fill('a@b.co')) })], [ann, group(ann, { extra: str('x') })]]) assert.equal(await call(who, 'PATCH', 'groups/badgroup1234', bad), 403);
+assert.equal(await call(ann, 'PATCH', G, group(ann)), 200);
+for (const who of [ann, friend, studio]) assert.equal(await call(who, 'GET', G), 200);
+for (const who of [bob, rival, typed, null]) assert.equal(await call(who, 'GET', G), 403);
+for (const path of [E, E + '/picks', 'groups']) assert.equal(await call(friend, 'GET', path), 403);
+for (const who of [friend, studio, bob]) assert.equal(await call(who, 'PATCH', G, { people: list(rival.email) }, mask('people')), 403);
+assert.equal(await call(ann, 'PATCH', G, { host: str(ann.uid) }, mask('host')), 403);
+assert.equal(await call(ann, 'PATCH', G, { people: list() }, mask('people')), 200);
+assert.equal(await call(friend, 'GET', G), 403);
+for (const who of [friend, bob, rival]) assert.equal(await call(who, 'DELETE', G), 403);
+assert.equal(await call(studio, 'DELETE', G), 200, 'the photographer can close groups of the event');
+
 // Guests write only their own selection.
 const ids = { ids: map({ a: { booleanValue: true } }) }, A = E + '/picks/ann@test.example';
 assert.equal(await call(ann, 'PATCH', A, ids), 200);

@@ -44,7 +44,7 @@
 <p id="error" role="alert"></p>
 <main id="main"></main>
 
-<dialog id="editor" aria-labelledby="editorTitle">
+<dialog id="editor" class="box" aria-labelledby="editorTitle">
   <form id="event">
     <h2 id="editorTitle"></h2>
     <label>Event name <input id="eventName" maxlength="100" required placeholder="Asha & Ravi, wedding evening"></label>
@@ -63,6 +63,31 @@
     <datalist id="known"></datalist>
     <p id="eventError" role="alert"></p>
     <div class="row"><button class="main" id="save">Create and invite</button><button type="button" id="cancel">Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="sharer" class="box" aria-labelledby="shareTitle">
+  <form id="share">
+    <h2 id="shareTitle">Share my photos in a group</h2>
+    <p class="help">People you invite see only the photos in the group, not the whole event. You can remove single photos afterwards.</p>
+    <label>Group <select id="shareTo"></select></label>
+    <label id="shareNew">Group name <input id="shareName" maxlength="100" placeholder="College friends"></label>
+    <label class="check"><input id="shareMine" type="checkbox"> <span>My selected photos <span id="shareMineCount"></span></span></label>
+    <label class="check"><input id="shareMe" type="checkbox"> <span>Photos of me <span id="shareMeCount"></span></span></label>
+    <p class="help" id="shareHelp">To share photos of you, open Photos of me and search first.</p>
+    <p id="shareError" role="alert"></p>
+    <div class="row"><button class="main" id="shareSave">Continue</button><button type="button" id="shareCancel">Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="inviter" class="box" aria-labelledby="inviteTitle">
+  <form id="inviteForm">
+    <h2 id="inviteTitle"></h2>
+    <p class="help" id="inviteHelp"></p>
+    <label>Their email <input id="inviteEmail" type="email" autocomplete="off" required></label>
+    <label>Name (optional) <input id="inviteName" maxlength="60" autocomplete="off"></label>
+    <p id="inviteNote" role="status"></p>
+    <div class="row"><button class="main" id="inviteSave">Invite</button><button type="button" id="inviteSend" hidden>Send them the link</button><button type="button" id="inviteClose">Close</button></div>
   </form>
 </dialog>
 

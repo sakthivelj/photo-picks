@@ -1,6 +1,6 @@
-import { firebaseConfig, driveScript } from './config.js?v=12c02cff';
-import { groups, byName, baseOf } from './groups.js?v=12c02cff';
-import * as Face from './face.js?v=12c02cff';
+import { firebaseConfig, driveScript } from './config.js?v=a69cdb23';
+import { groups, byName, baseOf } from './groups.js?v=a69cdb23';
+import * as Face from './face.js?v=a69cdb23';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
 
@@ -758,7 +758,8 @@ function card(name) {
 }
 function setPick(b, name) {
   const on = !!mine().ids[name];
-  b.textContent = on ? 'Selected ✓' : 'Select';
+  b.textContent = on ? 'Unselect' : 'Select';
+  if (b.id === 'bigPick') $('stage').classList.toggle('mine', on);
   b.classList.toggle('on', on);
   b.setAttribute('aria-pressed', on);
 }
@@ -781,6 +782,9 @@ function pick(name, on) {
   remember(name);
   $('error').textContent = '';
   if (!!mine().ids[name] === on) return;
+  const c = cards.get(name); // the stamp comes down once
+  c?.classList.add('fresh');
+  setTimeout(() => c?.classList.remove('fresh'), 400);
   // Merges one photo at a time, so two phones or tabs never overwrite each other.
   F.setDoc(pickDoc(user), { ids: { [name]: on ? true : F.deleteField() }, at: F.serverTimestamp() }, { merge: true }).catch(fail);
 }

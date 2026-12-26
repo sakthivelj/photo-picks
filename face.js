@@ -4,7 +4,7 @@ export const HELPERS = Math.max(1, Math.min(phone ? 2 : 4, Math.floor((navigator
 const helpers = [], waiting = new Map();
 let count = 0;
 function start() {
-  const h = { busy: 0, worker: new Worker(new URL('face-worker.js?v=12c02cff', import.meta.url), { type: 'module' }) };
+  const h = { busy: 0, worker: new Worker(new URL('face-worker.js?v=a69cdb23', import.meta.url), { type: 'module' }) };
   const end = (n, how, value) => { const w = waiting.get(n); if (!w) return; waiting.delete(n); h.busy--; w[how](value); };
   h.worker.onmessage = ({ data }) => {
     if (data.error) drop(h); // so the next try starts fresh

@@ -1,9 +1,8 @@
 :root {
-  /* Turmeric yellow is the brand, aubergine is text and buttons. Kumkum red means one thing: selected.
+  /* Turmeric yellow is the brand, aubergine is text and buttons. Leaf green means one thing: selected.
      Photos lie on neutral grey, like prints on a light table, so their colours look true. */
   --turmeric:#ffc21a; --ink:#3b0f26; --kumkum:#d11242; --good:#0b7a4f;
   --table:#eceeee; --paper:#fff; --soft:#6e5a65; --line:#d5d8d9; --bad:#a3180f;
-  --marker:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 80' preserveAspectRatio='none'%3E%3Cpath d='M5 6C40 3 84 4 116 5c1 24 1 48-1 70-36 2-76 2-110 0C3 50 4 26 6 3' fill='none' stroke='%23d11242' stroke-width='5' stroke-linecap='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
   font-family:'Anek Latin', system-ui, sans-serif; color-scheme:light;
 }
 * { box-sizing:border-box; }
@@ -97,10 +96,15 @@ main:empty { padding:0; } main h2 { font-size:1.35rem; }
 .open { position:relative; display:block; width:100%; height:auto; padding:0; border:0; border-radius:0; aspect-ratio:3/2; background:#dfe2e2; }
 .open img { display:block; width:100%; height:100%; object-fit:contain; opacity:0; transition:opacity .4s; } .open img.in { opacity:1; }
 .blank { aspect-ratio:3/2; background:#dadede; animation:glow .9s ease-in-out infinite alternate; } .blank:nth-child(3n+2) { animation-delay:.2s; } .blank:nth-child(3n) { animation-delay:.4s; }
-.card.mine .open::after { content:''; position:absolute; inset:0; background:var(--marker) 0 0 / 100% 100% no-repeat; }
-.info { position:relative; padding:5px 2px 0; line-height:1.3; } .name { font-size:.95rem; overflow-wrap:anywhere; } .marks { font-size:.95rem; color:var(--kumkum); font-weight:600; }
+.card.mine .open::after { content:''; position:absolute; inset:0; border:5px solid var(--good); }
+/* A rubber stamp on every selected photo. */
+.card.mine .open::before, #stage.mine::after, #badge.good { content:'Selected'; padding:2px 12px 0; border:3px solid var(--good); border-radius:5px; outline:2px solid var(--good); outline-offset:-8px; background:#fffffff0; color:var(--good); font-size:1.1rem; font-weight:800; font-stretch:115%; line-height:1.75; letter-spacing:.06em; text-transform:uppercase; rotate:-8deg; }
+.card.mine .open::before { position:absolute; z-index:1; left:14px; top:18px; } .card.fresh .open::before { animation:stamp .3s ease-in; }
+#stage.mine::after { position:absolute; left:50%; bottom:20px; translate:-50% 0; font-size:1.4rem; }
+@keyframes stamp { from { scale:1.9; opacity:0; } }
+.info { position:relative; padding:5px 2px 0; line-height:1.3; } .name { font-size:.95rem; overflow-wrap:anywhere; } .marks { font-size:.95rem; color:var(--good); font-weight:600; }
 .info .pick { position:absolute; right:10px; bottom:calc(100% + 10px); min-height:40px; padding:0 14px; border-color:transparent; border-radius:20px; font-size:.95rem; }
-.pick.on, #bigPick.on { background:var(--kumkum); border-color:var(--kumkum); color:#fff; }
+#bigPick.on { background:var(--good); border-color:var(--good); color:#fff; }
 .verdict { display:flex; gap:6px; margin-top:6px; } .verdict button { flex:1; padding:0 6px; min-height:40px; background:none; font-weight:500; }
 
 /* Profile and face scan */
@@ -147,7 +151,7 @@ main:empty { padding:0; } main h2 { font-size:1.35rem; }
 #stage.waiting::before { content:''; position:absolute; left:50%; top:50%; width:64px; height:44px; translate:-50% -50%; border:3px solid #777; border-radius:3px; animation:glow .9s ease-in-out infinite alternate; }
 .big.side { width:100cqh; height:100cqw; }
 #badge { z-index:1; position:absolute; left:50%; top:24px; translate:-50% 0; max-width:90%; padding:8px 24px; border-radius:6px; background:#fff; color:var(--ink); font-size:1.3rem; font-weight:700; text-align:center; opacity:0; pointer-events:none; }
-#badge.good { background:var(--kumkum); color:#fff; }
+#badge.good { font-size:1.7rem; }
 #bar { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; align-items:center; padding:12px; }
 #bar button:not(#bigPick) { background:none; border-color:#777; color:#fff; } #bigPick { min-width:200px; min-height:50px; font-size:1.1rem; }
 #bigName, #hint { width:100%; text-align:center; } #hint { display:none; color:#c9c9c9; font-size:.95rem; }
@@ -168,6 +172,7 @@ main:empty { padding:0; } main h2 { font-size:1.35rem; }
   .bar { position:static; gap:0; } .bar button:not(.choose) { flex:1; white-space:nowrap; padding:4px 4px 0; } .choose { flex:1 0 100%; order:-1; margin:0 0 6px; }
   .grid { grid-template-columns:1fr 1fr; gap:14px 6px; margin-inline:-8px; }
   .open { aspect-ratio:1; } .open img { object-fit:cover; }
+  .card.mine .open::before { font-size:.88rem; left:10px; top:14px; padding:1px 9px 0; }
   .name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.88rem; } .info .pick { right:7px; bottom:calc(100% + 7px); padding:0 12px; font-size:.9rem; }
   .person { gap:4px 8px; } .person div { flex-basis:130px; } .person button { padding:0 12px; }
   #people fieldset { grid-template-columns:1fr; } .box, #scanner { padding:20px; }

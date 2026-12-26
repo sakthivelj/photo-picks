@@ -37,4 +37,6 @@ Free limits to know: Firebase sends a limited number of emails a day, and an eve
 
 ## Check
 
+After changing `app.js`, `film.js` or `style.css`, run `node test.mjs --stamp` so browsers fetch the new files.
+
 `firebase emulators:exec --project demo-wedding "node test.mjs"` (needs Java 21+)

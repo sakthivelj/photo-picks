@@ -1,8 +1,16 @@
 // Local check of the privacy rules, drive-script and selections. Needs Java 21+:
 //   firebase emulators:exec --project demo-wedding "node test.mjs"
 import assert from 'node:assert';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { groups } from './groups.js';
 import { fakeDrive } from './drive-script/fake.mjs';
+
+// Browsers keep files for 10 minutes. The number after ?v= changes with the files, so a new page never runs old code.
+const text = f => readFileSync(new URL(f, import.meta.url), 'utf8').replaceAll('\r\n', '\n'), page = text('index.html');
+const version = createHash('sha1').update(['app.js', 'film.js', 'style.css'].map(text).join('')).digest('hex').slice(0, 8);
+if (process.argv.includes('--stamp')) { writeFileSync(new URL('index.html', import.meta.url), page.replace(/\?v=\w+/g, '?v=' + version)); process.exit(); }
+assert.deepEqual([...page.matchAll(/\?v=(\w+)/g)].map(m => m[1]), [version, version, version], 'run: node test.mjs --stamp');
 
 assert.deepEqual(groups(['a', 'b', 'c', 'd'], [{ a: 1, b: 1 }, { a: 1, c: 1 }]), [{ count: 2, names: ['a'] }, { count: 1, names: ['b', 'c'] }]);
 assert.deepEqual(groups(['a', 'b'], [{ b: 1 }]), [{ count: 1, names: ['b'] }]);

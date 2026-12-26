@@ -53,7 +53,7 @@ input::placeholder { color:#83747c; }
 
 /* Loading: the marker circles the app's icon until there is something to show. */
 #boot { position:fixed; inset:0; z-index:9; display:grid; place-items:center; background:var(--turmeric); transition:opacity .35s; } #boot.done { opacity:0; pointer-events:none; }
-#boot > * { grid-area:1 / 1; } #boot svg { width:190px; height:150px; overflow:visible; } #boot path { fill:none; stroke:var(--kumkum); stroke-width:3.5; stroke-linecap:round; stroke-dasharray:1 1; animation:ring 1.5s ease-in-out infinite; }
+#boot > * { grid-area:1 / 1; } #slow { align-self:end; margin:0 20px 12vh; text-align:center; font-weight:500; } #slow button { display:block; margin:12px auto 0; } #boot svg { width:190px; height:150px; overflow:visible; } #boot path { fill:none; stroke:var(--kumkum); stroke-width:3.5; stroke-linecap:round; stroke-dasharray:1 1; animation:ring 1.5s ease-in-out infinite; }
 @keyframes ring { 0% { stroke-dashoffset:1; opacity:1; } 60%,80% { stroke-dashoffset:0; opacity:1; } 100% { stroke-dashoffset:0; opacity:0; } }
 @keyframes glow { from { opacity:.45; } to { opacity:1; } }
 

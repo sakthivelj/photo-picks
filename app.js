@@ -24,7 +24,7 @@ const site = location.origin + location.pathname;
 // ---------- State ----------
 let user, uid, leaving = false;
 const lists = {};             // events I run, events I am invited to: Map of id -> event
-const picks = new Map();      // event id -> { email: { ids, done, pending } }
+const picks = new Map();      // event id -> { email: { ids, at, pending } }; at is the time of the last change
 const stopPicks = new Map(), onServer = new Set();
 let eventId = params.get('e') || '', tab = '';
 let part = null; // the section shown; null means all of them
@@ -34,9 +34,9 @@ const cards = new Map(), bigs = new Map();
 const event = () => lists.mine?.get(eventId) || lists.invited?.get(eventId);
 const runs = e => e?.owner === uid;
 const isGuest = e => !!e?.people.includes(user);
-const pickOf = (id, email) => picks.get(id)?.[email] || { ids: {}, done: null };
+const pickOf = (id, email) => picks.get(id)?.[email] || { ids: {} };
 const mine = () => pickOf(eventId, user);
-const canPick = () => isGuest(event()) && !mine().done;
+const canPick = () => isGuest(event());
 // A photo from a subfolder is named "Haldi / IMG_001.jpg"; the part before the slash is its section.
 const partOf = name => name.includes(' / ') ? name.slice(0, name.indexOf(' / ')) : '';
 const baseOf = name => name.includes(' / ') ? name.slice(name.indexOf(' / ') + 3) : name;
@@ -53,7 +53,7 @@ const chosen = (e, email, id) => { const p = pickOf(id, email).ids; return Objec
 const pickedByAny = (id, e) => groups(Object.keys(e.photos).sort(), e.people.map(p => pickOf(id, p).ids)).flatMap(g => g.names);
 const day = t => t.toDate().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
-const explain = e => e.code === 'permission-denied' ? 'This login does not have access, or the selection is already final.'
+const explain = e => e.code === 'permission-denied' ? 'This login does not have access.'
   : ['unavailable', 'auth/network-request-failed'].includes(e.code) ? 'No internet connection. Check it and try again.'
   : e.code === 'auth/too-many-requests' ? 'Too many tries. Wait a few minutes and try again.'
   : 'Something went wrong: ' + (e.code || e.message);
@@ -158,13 +158,24 @@ function watch(key, query) {
 }
 function watchPicks(id) {
   stopPicks.set(id, F.onSnapshot(F.collection(db, 'events', id, 'picks'), { includeMetadataChanges: true }, s => {
-    const before = mine().done;
+    const before = picks.get(id);
     picks.set(id, Object.fromEntries(s.docs.map(d => {
-      const { ids = {}, done = null } = d.data({ serverTimestamps: 'estimate' });
-      return [d.id, { ids, done, pending: d.metadata.hasPendingWrites }];
+      const { ids = {}, at } = d.data({ serverTimestamps: 'estimate' });
+      return [d.id, { ids, at, pending: d.metadata.hasPendingWrites }];
     })));
-    if (id === eventId || !eventId) refresh(!!before !== !!mine().done);
+    if (id === eventId || !eventId) refresh();
+    if (before && id === eventId && runs(event())) tellChanges(before);
   }, e => { stopPicks.delete(id); if (lists.mine.has(id) || lists.invited.has(id)) fail(e); }));
+}
+// Tells the photographer what someone just selected or unselected.
+function tellChanges(before) {
+  const e = event();
+  for (const p of e.people) {
+    if (p === user) continue;
+    const old = before[p]?.ids || {}, now = pickOf(eventId, p).ids;
+    const news = [['selected', Object.keys(now).filter(n => !old[n])], ['unselected', Object.keys(old).filter(n => !now[n])]].filter(([, list]) => list.length);
+    if (news.length) say(`${nameOf(e, p)} ${news.map(([what, list]) => `${what} ${list.length === 1 ? baseOf(list[0]) : list.length + ' photos'}`).join(', ')}`);
+  }
 }
 function readPhotos() {
   const old = ids, e = event();
@@ -188,11 +199,10 @@ function openEvent(id) {
 $('home').onclick = () => openEvent('');
 
 // ---------- Drawing ----------
-function refresh(changedState) {
+function refresh() {
   marks();
   if (current && canPick()) setPick($('bigPick'), current);
-  if (current && changedState) show(current);
-  if (tab === 'all' && !changedState && $('main').querySelector('.grid')) drawPanels();
+  if (tab === 'all' && $('main').querySelector('.grid')) drawPanels();
   else draw();
 }
 
@@ -206,7 +216,7 @@ function draw() {
   if (!e) return void $('main').replaceChildren(el('div', 'empty', '', el('p', '', `This event is not shared with ${user}. Ask your photographer which email they used.`)));
   if (!picks.has(eventId)) return void ($('main').textContent = 'Loading…');
   seen(eventId);
-  tab ||= runs(e) || mine().done ? 'sel' : 'all';
+  tab ||= runs(e) ? 'sel' : 'all';
   const bar = el('div', 'bar');
   if (canPick() && !pointing) bar.append(chooseButton());
   for (const [key, text] of [['all', 'All photos'], ['sel', 'Selected photos'], ['me', 'Photos of me']])
@@ -243,11 +253,9 @@ function selected(e) {
 function drawHome() {
   if (document.activeElement?.id === 'myName') return; // do not wipe a name being typed; leaving the box redraws
   const tile = (id, e) => {
-    const done = e.people.filter(p => pickOf(id, p).done).length, my = pickOf(id, user);
-    const state = runs(e) ? (done === e.people.length ? 'All final selections received' : `${pickedByAny(id, e).length} selected so far, ${done} of ${e.people.length} sent their final selection`)
-      : my.done ? 'You sent your final selection' : `${chosen(e, user, id)} selected so far`;
+    const state = `${(runs(e) ? pickedByAny(id, e).length : chosen(e, user, id))} selected so far`;
     const b = button('', () => openEvent(id), 'event');
-    b.append(...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', (runs(e) ? done === e.people.length : my.done) ? 'done' : '', state));
+    b.append(...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', '', state));
     return b;
   };
   const tiles = map => el('div', 'events', '', ...[...map].sort((a, b) => a[1].title.localeCompare(b[1].title)).map(([id, e]) => tile(id, e)));
@@ -496,22 +504,18 @@ function drawPanels() {
   const parts = [];
   if (copying) parts.push(copying.panel);
   if (runs(e)) {
-    const done = e.people.filter(p => pickOf(eventId, p).done).length;
-    const head = el('div', 'head', '', el('h2', '', done === e.people.length ? 'Everyone has sent their final selection' : `${done} of ${e.people.length} final selections received`),
+    const head = el('div', 'head', '', el('h2', '', `${pickedByAny(eventId, e).length} of ${names.length} photos selected`),
       button('Edit event', () => edit(eventId)), button('Update photos', updatePhotos), button('Delete event', removeEvent));
-    parts.push(el('div', 'panel' + (done === e.people.length ? ' sent' : ''), '', head, ...(e.due ? [el('p', isLate(e) && done < e.people.length ? 'late' : 'help', dueText(e))] : []), ...e.people.map(p => {
-      const { done } = pickOf(eventId, p), n = chosen(e, p, eventId);
-      const state = el('span', done ? 'done' : '', done ? `Final: ${n} photos, ${day(done)}` : n ? `Choosing, ${n} so far` : 'Not started');
-      const act = done ? button('Let them change it', () => reopen(p)) : button('Send reminder', () => remind(e, p));
-      return el('div', 'person', '', el('div', '', '', el('b', '', nameOf(e, p)), el('small', '', nameOf(e, p) === p ? '' : p)), state, act);
+    parts.push(el('div', 'panel', '', head, ...(e.due ? [el('p', isLate(e) ? 'late' : 'help', dueText(e))] : []), ...e.people.map(p => {
+      const { at } = pickOf(eventId, p), n = chosen(e, p, eventId);
+      return el('div', 'person', '', el('div', '', '', el('b', '', nameOf(e, p)), el('small', '', nameOf(e, p) === p ? '' : p)),
+        el('span', '', n || at ? `${n} selected${at ? ', last change ' + day(at) : ''}` : 'Not started'), button('Send reminder', () => remind(e, p)));
     })));
   }
   if (isGuest(e)) {
-    const my = mine(), n = chosen(e, user, eventId);
-    $('status').textContent = notice || `${n} of ${names.length} selected · ${my.pending ? 'Saving…' : 'Saved'}`;
-    if (my.done) parts.push(el('div', 'panel sent', '', el('h3', '', `Final selection sent: ${n} photos`), el('p', '', `Sent on ${day(my.done)}. To change it, ask ${e.ownerEmail} to reopen it.`)));
-    else if (e.due) parts.push(el('p', isLate(e) ? 'panel late' : 'panel', dueText(e) + (isLate(e) ? '. Please send your final selection now.' : '')));
-    if (!my.done && n) parts.push(el('div', 'panel', '', el('div', 'head', '', el('div', '', '', el('h3', '', 'Finished choosing?'), el('p', 'help', 'Your photographer gets the final list. You cannot change it afterwards unless they reopen it.')), button(`Send final selection (${n})`, sendFinal, 'main'))));
+    const n = chosen(e, user, eventId);
+    $('status').textContent = notice || `${n} of ${names.length} selected · ${mine().pending ? 'Saving…' : 'Saved'}`;
+    if (!runs(e)) parts.push(el('div', 'panel', '', ...(e.due ? [el('p', isLate(e) ? 'late' : '', dueText(e))] : []), el('p', 'help', 'Your photographer sees your selection live. You can select and unselect photos at any time.')));
   }
   box.replaceChildren(...parts);
 }
@@ -553,15 +557,7 @@ function pick(name, on) {
   $('error').textContent = '';
   if (!!mine().ids[name] === on) return;
   // Merges one photo at a time, so two phones or tabs never overwrite each other.
-  F.setDoc(pickDoc(user), { ids: { [name]: on ? true : F.deleteField() } }, { merge: true }).catch(fail);
-}
-function sendFinal() {
-  const e = event(), n = chosen(e, user, eventId);
-  if (!confirm(`Send these ${n} photos to your photographer as your final selection?`)) return;
-  F.updateDoc(pickDoc(user), { done: F.serverTimestamp() }).catch(fail);
-}
-function reopen(email) {
-  if (confirm(`Let ${nameOf(event(), email)} change their final selection? They will need to send it again.`)) F.updateDoc(pickDoc(email), { done: null }).catch(fail);
+  F.setDoc(pickDoc(user), { ids: { [name]: on ? true : F.deleteField() }, at: F.serverTimestamp() }, { merge: true }).catch(fail);
 }
 
 // Remembers the last photo on this device, so choosing can continue after a break.

@@ -64,13 +64,11 @@ main h2 { font-size:1.6rem; } main h3 { font-size:1.05rem; }
 .head { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:14px; } .head h2 { margin-right:auto; }
 .events { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr)); gap:14px; margin-bottom:36px; }
 .event { display:grid; gap:4px; height:auto; padding:18px; text-align:left; border-radius:14px; }
-.event b { font:400 1.3rem/1.2 var(--display); overflow-wrap:anywhere; } .event span { color:var(--soft); } .event .done { color:var(--pick); font-weight:600; }
+.event b { font:400 1.3rem/1.2 var(--display); overflow-wrap:anywhere; } .event span { color:var(--soft); }
 .empty { max-width:52ch; padding:28px 0; display:grid; gap:14px; justify-items:start; }
 .panel { background:var(--paper); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:20px; }
 .person { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; padding:10px 0; border-top:1px solid var(--line); }
 .person div { flex:1 1 220px; min-width:0; overflow-wrap:anywhere; } .person small { display:block; color:var(--soft); }
-.person .done { color:var(--pick); font-weight:600; }
-.sent { background:#e4f3ec; border-color:#9fd0ba; }
 .bar { position:sticky; top:69px; z-index:1; display:flex; flex-wrap:wrap; gap:10px; padding:10px 0; background:var(--bg); }
 .parts { display:flex; gap:8px; overflow-x:auto; padding:4px 3px 8px; } .parts button { flex:none; border-radius:22px; }
 .late { color:var(--bad); font-weight:600; }

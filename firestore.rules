@@ -31,18 +31,16 @@ service cloud.firestore {
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['owner', 'ownerEmail', 'folder', 'private']);
       allow delete: if runs(resource.data);
 
-      // One document per person: { ids, done }. Sending the final selection sets done and locks it.
+      // One document per person: { ids, at }. Each person changes only their own selection, at any time.
       match /picks/{email} {
         function parent() { return get(/databases/$(db)/documents/events/$(event)).data; }
         allow read: if runs(parent()) || invited(parent());
+        function changed() {
+          return resource == null ? request.resource.data.keys().toSet() : request.resource.data.diff(resource.data).affectedKeys();
+        }
         allow create, update: if invited(parent()) && request.auth.token.email == email
-          && (resource == null || resource.data.get('done', null) == null)
-          && request.resource.data.keys().hasOnly(['ids', 'done'])
-          && request.resource.data.ids is map
-          && (request.resource.data.get('done', null) == null || request.resource.data.done == request.time);
-        // Only the photographer can reopen a final selection, and can change nothing else in it.
-        allow update: if runs(parent()) && request.resource.data.done == null
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done']);
+          && changed().hasOnly(['ids', 'at']) && request.resource.data.ids is map
+          && (!('at' in changed()) || request.resource.data.at == request.time);
       }
     }
   }

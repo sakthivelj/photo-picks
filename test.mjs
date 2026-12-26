@@ -1,4 +1,4 @@
-// Local check of the privacy rules, drive-script and final list. Needs Java 21+:
+// Local check of the privacy rules, drive-script and selections. Needs Java 21+:
 //   firebase emulators:exec --project demo-wedding "node test.mjs"
 import assert from 'node:assert';
 import { groups } from './groups.js';
@@ -67,17 +67,16 @@ for (const who of [studio, bob]) assert.equal(await call(who, 'GET', E + '/picks
 for (const who of [rival, typed, null]) assert.equal(await call(who, 'GET', E + '/picks'), 403);
 assert.equal(await call(ann, 'PATCH', A, { ...ids, x: str('x') }), 403);
 
-// Sending the final selection locks it until the photographer reopens it.
-const send = (who, path) => post(DB + ':commit', { writes: [{ transform: { document: DB.slice(DB.indexOf('projects/')) + '/' + path, fieldTransforms: [{ fieldPath: 'done', setToServerValue: 'REQUEST_TIME' }] } }] }, who.token);
-assert.equal(await call(ann, 'PATCH', A, { done: { timestampValue: '2020-01-01T00:00:00Z' } }, mask('done')), 403, 'no made-up dates');
-assert.equal((await send(bob, A)).status, 403);
-assert.equal((await send(ann, A)).status, 200);
-assert.equal(await call(ann, 'PATCH', A, ids, mask('ids')), 403, 'a final selection is locked');
-const reopen = { done: { nullValue: null } };
-assert.equal(await call(ann, 'PATCH', A, reopen, mask('done')), 403);
-assert.equal(await call(studio, 'PATCH', A, { ids: map({}), ...reopen }), 403, 'the photographer cannot change what was chosen');
-assert.equal(await call(studio, 'PATCH', A, reopen, mask('done')), 200);
-assert.equal(await call(ann, 'PATCH', A, ids, mask('ids')), 200);
+// A selection can change at any time. The time of the change comes from the server. Selections sent as final before stay open too.
+const stamp = (who, path) => post(DB + ':commit', { writes: [{ update: { name: DB.slice(DB.indexOf('projects/')) + '/' + path, ...{ fields: ids } }, updateMask: { fieldPaths: ['ids'] }, updateTransforms: [{ fieldPath: 'at', setToServerValue: 'REQUEST_TIME' }] }] }, who.token);
+assert.equal((await stamp(ann, A)).status, 200);
+assert.equal((await stamp(bob, A)).status, 403);
+assert.equal(await call(ann, 'PATCH', A, { at: { timestampValue: '2020-01-01T00:00:00Z' } }, mask('at')), 403, 'no made-up dates');
+assert.equal(await call(ann, 'PATCH', A, { done: { nullValue: null } }, mask('done')), 403);
+assert.equal(await call({ token: 'owner' }, 'PATCH', A, { done: { timestampValue: '2026-01-01T00:00:00Z' } }, mask('done')), 200);
+assert.equal(await call(ann, 'PATCH', A, { ids: map({}) }, mask('ids')), 200, 'an old final selection can be changed');
+assert.equal((await stamp(ann, A)).status, 200);
+assert.equal(await call(studio, 'PATCH', A, { ids: map({}) }, mask('ids')), 403, 'the photographer cannot change what was chosen');
 
 // drive-script opens the owner's restricted folders only for private events, and only photos inside them.
 const drive = fakeDrive({ 'folder-owner': { 'photo-owner': 'a.jpg', 'folder-haldi': { name: 'Haldi', photos: { 'photo-haldi': 'h.jpg' } } }, 'folder-secret': { 'photo-secret': 'b.jpg' } }, Buffer.from('image'));

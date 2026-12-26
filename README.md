@@ -1,4 +1,4 @@
-# Maalai
+# Pick My Frames
 
 Wedding photographers get the final photo selection from their clients. Anyone can sign up, create an event from a
 Google Drive folder, choose how many people will select (1 to 10) and invite them by email. Each person swipes

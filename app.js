@@ -1,6 +1,6 @@
-import { firebaseConfig, driveScript } from './config.js?v=28013f76';
-import { groups, byName, baseOf } from './groups.js?v=28013f76';
-import * as Face from './face.js?v=28013f76';
+import { firebaseConfig, driveScript } from './config.js?v=b5a09151';
+import { groups, byName, baseOf } from './groups.js?v=b5a09151';
+import * as Face from './face.js?v=b5a09151';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
 
@@ -196,7 +196,17 @@ function watchPicks(id) {
     })));
     if (id === eventId || !eventId) refresh();
     if (before && id === eventId && runs(event())) tellChanges(before);
-  }, e => { stopPicks.delete(id); if (lists.mine.has(id) || lists.invited.has(id)) fail(e); }));
+  }, e => {
+    stopPicks.delete(id);
+    if (!lists.mine.has(id) && !lists.invited.has(id)) return;
+    if (e.code !== 'permission-denied') return fail(e);
+    // The event was deleted, or this person was removed. The list of events may not hear of it by itself.
+    lists.mine.delete(id);
+    lists.invited.delete(id);
+    picks.delete(id);
+    readPhotos();
+    draw();
+  }));
 }
 // Tells the photographer what someone just selected or unselected.
 function tellChanges(before) {

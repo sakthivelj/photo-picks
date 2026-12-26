@@ -36,6 +36,7 @@ input::placeholder { color:#83747c; }
 #login { display:grid; gap:12px; }
 #login input:not([type=checkbox]), #login button:not(.main):not(.link) { border-color:var(--ink); }
 #login h2 { font-size:1.1rem; font-stretch:100%; letter-spacing:0; } #google { display:flex; align-items:center; justify-content:center; gap:10px; min-height:50px; } #google svg { width:20px; height:20px; }
+#login.setting :is(#google,.or,#join,#reset) { display:none; }
 #login [role=alert] { color:#7d0f08; }
 .or { display:flex; align-items:center; gap:12px; } .or::before, .or::after { content:''; flex:1; border-top:1px solid #3b0f2659; }
 #film { position:absolute; inset:0 0 0 max(400px,40%); display:grid; grid-template:repeat(4,1fr) / repeat(3,1fr); gap:6px; padding:6px; background:var(--ink); overflow:hidden; }

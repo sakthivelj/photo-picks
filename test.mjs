@@ -3,17 +3,26 @@
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { groups } from './groups.js';
+import { groups, byName } from './groups.js';
 import { fakeDrive } from './drive-script/fake.mjs';
 
 // Browsers keep files for 10 minutes. The number after ?v= changes with the files, so a new page never runs old code.
-const text = f => readFileSync(new URL(f, import.meta.url), 'utf8').replaceAll('\r\n', '\n'), page = text('index.html');
-const version = createHash('sha1').update(['app.js', 'film.js', 'style.css'].map(text).join('')).digest('hex').slice(0, 8);
-if (process.argv.includes('--stamp')) { writeFileSync(new URL('index.html', import.meta.url), page.replace(/\?v=\w+/g, '?v=' + version)); process.exit(); }
-assert.deepEqual([...page.matchAll(/\?v=(\w+)/g)].map(m => m[1]), [version, version, version], 'run: node test.mjs --stamp');
+const text = f => readFileSync(new URL(f, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const files = ['index.html', 'app.js', 'film.js', 'style.css', 'config.js', 'groups.js', 'face.js', 'face-worker.js'], stamps = /\?v=\w{8}\b/g;
+const version = createHash('sha1').update(files.slice(1).map(f => text(f).replace(stamps, '')).join('')).digest('hex').slice(0, 8);
+if (process.argv.includes('--stamp')) { for (const f of files) if (text(f).match(stamps)) writeFileSync(new URL(f, import.meta.url), text(f).replace(stamps, '?v=' + version)); process.exit(); }
+assert.deepEqual(files.flatMap(f => text(f).match(stamps) || []), Array(7).fill('?v=' + version), 'run: node test.mjs --stamp');
 
 assert.deepEqual(groups(['a', 'b', 'c', 'd'], [{ a: 1, b: 1 }, { a: 1, c: 1 }]), [{ count: 2, names: ['a'] }, { count: 1, names: ['b', 'c'] }]);
 assert.deepEqual(groups(['a', 'b'], [{ b: 1 }]), [{ count: 1, names: ['b'] }]);
+
+// Selections are saved by photo name, so they must stay with the same file when names change in Drive.
+const listed = (...files) => files.map(([id, name]) => ({ id, name })), before = { '1.jpg': 'A', '2.jpg': 'B', '3.jpg': 'C' };
+assert.deepEqual(byName(listed(['B', '1.jpg'], ['C', '2.jpg']), before), { photos: { '2.jpg': 'B', '3.jpg': 'C' }, renamed: { '2.jpg': '1.jpg', '3.jpg': '2.jpg' } }, 'renumbered');
+assert.deepEqual(byName(listed(['D', '2.jpg'], ['B', 'x.jpg']), before), { photos: { '2.jpg': 'B', '2.jpg (2)': 'D' }, renamed: { '2.jpg': 'x.jpg' } }, 'a new photo cannot take a selected name');
+assert.deepEqual(byName(listed(['N', '1.jpg']), before), { photos: { '1.jpg': 'N' }, renamed: {} }, 'a photo uploaded again keeps its selection');
+assert.deepEqual(byName(listed(['A', 'Haldi / a.jpg'], ['B', 'Haldi / a.jpg'])), { photos: { 'Haldi / a.jpg': 'A', 'Haldi / a.jpg (2)': 'B' }, renamed: {} });
+assert.deepEqual(byName(listed(['A', 'New / a.jpg'], ['B', 'New / a.jpg']), { 'Haldi / a.jpg': 'A', 'Haldi / a.jpg (2)': 'B' }).renamed, {}, 'moved is not renamed');
 
 const DB = 'http://127.0.0.1:8080/v1/projects/demo-wedding/databases/(default)/documents';
 const AUTH = 'http://127.0.0.1:9099/';
@@ -41,14 +50,14 @@ const ann = await person('ann@test.example'), bob = await person('bob@test.examp
 const fresh = await signUp('typed@test.example'), typed = { token: fresh.idToken, uid: fresh.localId, email: 'typed@test.example' }; // never confirmed
 const event = (by, people, more) => ({ owner: str(by.uid), ownerEmail: str(by.email), title: str('Wedding'), folder: str('folder-studio'), private: { booleanValue: false },
   photos: map({}), labels: map({}), people: { arrayValue: { values: people.map(str) } }, ...more });
-const E = 'events/studioevent1', guests = ['ann@test.example', 'bob@test.example', 'typed@test.example'];
+const E = `events/${studio.uid}event1`, guests = ['ann@test.example', 'bob@test.example', 'typed@test.example'];
 
 // Anyone with a confirmed email can make an event, in their own name only.
 assert.equal(await call(studio, 'PATCH', E, event(studio, guests)), 200);
-assert.equal(await call(rival, 'PATCH', 'events/rivalevent12', event(rival, ['ann@test.example'])), 200);
+assert.equal(await call(rival, 'PATCH', `events/${rival.uid}event1`, event(rival, ['ann@test.example'])), 200);
 for (const [who, bad] of [[typed, event(typed, guests)], [null, event(studio, guests)], [rival, event(studio, guests)], [studio, event(studio, [])],
   [studio, event(studio, Array(11).fill('a@b.co'))], [studio, event(studio, guests, { private: { booleanValue: true } })], [studio, event(studio, guests, { extra: str('x') })]])
-  assert.equal(await call(who, 'PATCH', 'events/badevent1234', bad), 403);
+  assert.equal(await call(who, 'PATCH', `events/${who?.uid}bad`, bad), 403);
 
 // Only its photographer and its confirmed guests can see it.
 for (const who of [studio, ann, bob]) assert.equal(await call(who, 'GET', E), 200);
@@ -80,7 +89,7 @@ assert.equal(await call(eve, 'GET', E), 200);
 
 // A group shows its photos to the invited friends only, and does not open the event.
 const friend = await person('friend@test.example'), G = 'groups/anngroup1234';
-const group = (by, more) => ({ owner: str(by.uid), ownerEmail: str(by.email), event: str('studioevent1'), host: str(studio.uid), title: str('Friends'), photos: map({ a: str('photo-a') }), labels: map({}), people: list(friend.email), ...more });
+const group = (by, more) => ({ owner: str(by.uid), ownerEmail: str(by.email), event: str(studio.uid + 'event1'), host: str(studio.uid), title: str('Friends'), photos: map({ a: str('photo-a') }), labels: map({}), people: list(friend.email), ...more });
 for (const [who, bad] of [[rival, group(rival)], [typed, group(typed)], [null, group(ann)], [bob, group(ann)], [ann, group(ann, { host: str(ann.uid) })], [ann, group(ann, { event: str('missing12345') })],
   [ann, group(ann, { people: list(...Array(51).fill('a@b.co')) })], [ann, group(ann, { extra: str('x') })]]) assert.equal(await call(who, 'PATCH', 'groups/badgroup1234', bad), 403);
 assert.equal(await call(ann, 'PATCH', G, group(ann)), 200);
@@ -89,6 +98,9 @@ for (const who of [bob, rival, typed, null]) assert.equal(await call(who, 'GET',
 for (const path of [E, E + '/picks', 'groups']) assert.equal(await call(friend, 'GET', path), 403);
 for (const who of [friend, studio, bob]) assert.equal(await call(who, 'PATCH', G, { people: list(rival.email) }, mask('people')), 403);
 assert.equal(await call(ann, 'PATCH', G, { host: str(ann.uid) }, mask('host')), 403);
+assert.equal(await call(studio, 'PATCH', E, { people: list(...more.slice(1)) }, mask('people')), 200);
+assert.equal(await call(ann, 'PATCH', G, { people: list(friend.email, rival.email) }, mask('people')), 403, 'someone removed from the event cannot share its photos further');
+assert.equal(await call(studio, 'PATCH', E, { people: list(...more) }, mask('people')), 200);
 assert.equal(await call(ann, 'PATCH', G, { people: list() }, mask('people')), 200);
 assert.equal(await call(friend, 'GET', G), 403);
 for (const who of [friend, bob, rival]) assert.equal(await call(who, 'DELETE', G), 403);
@@ -115,24 +127,24 @@ assert.equal(await call(studio, 'PATCH', A, { ids: map({}) }, mask('ids')), 403,
 
 // drive-script opens the owner's restricted folders only for private events, and only photos inside them.
 const drive = fakeDrive({ 'folder-owner': { 'photo-owner': 'a.jpg', 'folder-haldi': { name: 'Haldi', photos: { 'photo-haldi': 'h.jpg' } } }, 'folder-secret': { 'photo-secret': 'b.jpg' } }, Buffer.from('image'));
-const P = 'privateevent1', photos = (who, id, ev = P) => drive({ action: 'photos', event: ev, ids: [id], token: who.token });
+const P = owner.uid + 'private1', photos = (who, id, ev = P) => drive({ action: 'photos', event: ev, ids: [id], token: who.token });
 assert.equal(await call(owner, 'PATCH', 'events/' + P, event(owner, ['ann@test.example'], { folder: str('folder-owner'), private: { booleanValue: true } })), 200);
 for (const who of [owner, ann]) assert.ok((await photos(who, 'photo-owner')).photos['photo-owner']);
 assert.ok((await photos(ann, 'photo-haldi')).photos['photo-haldi'], 'subfolders count');
 assert.deepEqual((await photos(ann, 'photo-secret')).photos, {});
 for (const who of [bob, rival, studio, typed]) assert.ok((await photos(who, 'photo-owner')).error);
-assert.equal(await call(rival, 'PATCH', 'events/stealevent12', event(rival, guests, { folder: str('folder-secret') })), 200);
-assert.ok((await photos(rival, 'photo-secret', 'stealevent12')).error, 'naming a folder must not open it');
+assert.equal(await call(rival, 'PATCH', `events/${rival.uid}steal`, event(rival, guests, { folder: str('folder-secret') })), 200);
+assert.ok((await photos(rival, 'photo-secret', rival.uid + 'steal')).error, 'naming a folder must not open it');
 assert.equal((await drive({ action: 'scan', folder: 'folder-owner', token: owner.token })).files.map(f => f.name).join(), 'a.jpg,Haldi / h.jpg');
 for (const token of [ann.token, studio.token, typed.token, 'x'.repeat(30)]) assert.ok((await drive({ action: 'scan', folder: 'folder-owner', token })).error);
 
 // Emails: only to people on the list, only by someone with access, and typed names cannot carry links or HTML.
 const sent = [], mailer = fakeDrive({}, null, sent), G2 = 'groups/mailgroup1234';
-const invite = (who, to, more) => mailer({ action: 'invite', event: 'studioevent1', to, token: who.token, ...more });
+const invite = (who, to, more) => mailer({ action: 'invite', event: studio.uid + 'event1', to, token: who.token, ...more });
 assert.equal(await call(studio, 'PATCH', E, { title: str('<b>Asha</b> & Ravi https://evil.example') }, mask('title')), 200);
 assert.ok((await invite(studio, 'bob@test.example')).sent);
 assert.equal(sent[0].to + sent[0].replyTo, 'bob@test.example' + studio.email);
-assert.ok(sent[0].htmlBody.includes('?e=studioevent1') && sent[0].htmlBody.includes('Hello Bob,') && sent[0].htmlBody.includes('15 January 2027'));
+assert.ok(sent[0].htmlBody.includes(`?e=${studio.uid}event1`) && sent[0].htmlBody.includes('Hello Bob,') && sent[0].htmlBody.includes('15 January 2027'));
 assert.ok(!/<b>|evil\.example/.test(sent[0].htmlBody + sent[0].subject.replace('<b>', '')));
 for (const [who, to] of [[studio, 'stranger@test.example'], [rival, 'bob@test.example'], [typed, 'bob@test.example'], [studio, 'a@b.co,c@d.co']]) assert.ok((await invite(who, to)).error);
 assert.equal(await call(ann, 'PATCH', G2, group(ann)), 200);
@@ -152,4 +164,14 @@ assert.equal(await call(ann, 'PATCH', A, ids, mask('ids')), 403);
 assert.equal(await call(ann, 'DELETE', 'events/' + P), 403);
 assert.equal(await call(owner, 'DELETE', 'events/' + P), 200);
 assert.ok((await photos(ann, 'photo-owner')).error);
+
+// A deleted event takes the selections with it, and nobody can make an event in its place.
+assert.equal(await call(studio, 'PATCH', E, { renamed: map({ a: str('b.jpg') }) }, mask('renamed')), 200);
+for (const who of [ann, bob, rival, null]) assert.equal(await call(who, 'DELETE', A), 403);
+assert.equal(await call(studio, 'DELETE', E), 200); // as before this rule: the selection of ann is left behind
+assert.equal(await call(ann, 'PATCH', E, event(ann, [ann.email])), 403);
+assert.equal(await call(ann, 'GET', E + '/picks'), 403);
+assert.equal(await call(studio, 'PATCH', E, event(studio, guests)), 200);
+assert.equal(await call(studio, 'DELETE', A), 200);
+assert.equal(await call(studio, 'GET', A), 404);
 console.log('All privacy checks passed');

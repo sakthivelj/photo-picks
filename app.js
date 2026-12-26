@@ -1,6 +1,7 @@
-import { firebaseConfig, driveScript } from './config.js?v=f6b3a2bf';
-import { groups, byName, baseOf } from './groups.js?v=f6b3a2bf';
-import * as Face from './face.js?v=f6b3a2bf';
+import { firebaseConfig, driveScript } from './config.js?v=293aa40f';
+import { groups, byName, baseOf, daysLeft } from './groups.js?v=293aa40f';
+import { collectTaps, pauseWhenAway } from './quota.js?v=293aa40f';
+import * as Face from './face.js?v=293aa40f';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
 
@@ -25,7 +26,10 @@ const site = location.origin + location.pathname;
 let user, uid, leaving = false;
 const lists = {};             // events I run, events I am invited to: Map of id -> event
 const picks = new Map();      // event id -> { email: { ids, at, pending } }; at is the time of the last change
+const stored = new Map();     // the same, without the taps that are not saved yet
 const stopPicks = new Map(), onServer = new Set();
+let stopLists = [];
+let taps; // selections of this person that the server does not have yet
 let eventId = params.get('e') || '', tab = '';
 let part = null; // the section shown; null means all of them
 let ids = {}, renamed = {}, names = [], shown = [], order = [], current;
@@ -49,10 +53,11 @@ const shortName = name => baseOf(nowNamed(name));
 const inPart = () => part === null ? names : names.filter(n => partOf(n) === part);
 function dueText(e) {
   if (!e.due) return '';
-  const day = new Date(e.due + 'T00:00'), left = Math.round((day - new Date().setHours(0, 0, 0, 0)) / 864e5), date = day.toLocaleDateString([], { dateStyle: 'medium' });
+  const left = daysLeft(e.due), date = new Date(e.due + 'T00:00').toLocaleDateString([], { dateStyle: 'medium' });
   return left < 0 ? `The last date was ${date}` : `Choose by ${date} (${left === 0 ? 'today' : left === 1 ? '1 day left' : left + ' days left'})`;
 }
 const isLate = e => dueText(e).startsWith('The last');
+const isFinished = e => runs(e) && !isGroup(e) && daysLeft(e.due) < -90;
 const nameOf = (e, email) => e.labels[email] || email;
 const chosen = (e, email, id) => { const p = pickOf(id, email).ids; return Object.keys(p).filter(n => Object.hasOwn(e.photos, n)).length; };
 // Every photo that at least one person selected.
@@ -152,7 +157,10 @@ const start = () => A.onAuthStateChanged(auth, async u => {
   if (!u.emailVerified) return askToConfirm();
   // The rules read the login token, which can be older than the confirmation.
   try { if (!(await u.getIdTokenResult()).claims.email_verified) await u.getIdToken(true); } catch (e) { console.error(e); } // offline: the saved copy still opens
-  for (const key of LISTS) watch(key, listQuery(key));
+  taps = collectTaps({ read: () => read('taps:' + uid), write: all => Object.keys(all).length ? write('taps:' + uid, all) : localStorage.removeItem('taps:' + uid), save: savePicks, changed: id => { mix(id); if (id === eventId || !eventId) refresh(); } });
+  taps.recover();
+  listen();
+  pauseWhenAway({ page: document, ready: allSaved, pause, resume: listen });
   draw();
 });
 
@@ -172,27 +180,43 @@ function askToConfirm() {
 openLink();
 
 // ---------- Live data ----------
+function listen() { stopLists = LISTS.map(key => watch(key, listQuery(key))); }
+// Another open tab keeps its own live updates. What is on screen stays, and the copy on this device fills it in again first.
+function pause() {
+  for (const stop of [...stopLists, ...stopPicks.values()]) stop();
+  stopPicks.clear();
+  for (const [id, all] of stored) { if (all[user]) all[user].pending = false; mix(id); } // it was all saved just before
+}
 // ponytail: every event downloads its whole photo list; move photos to their own document if people keep many events.
 function watch(key, query) {
-  F.onSnapshot(query, { includeMetadataChanges: true }, s => {
+  let began = false;
+  return F.onSnapshot(query, { includeMetadataChanges: true }, s => {
+    if (!began && nothingYet(s) && lists[key]?.size) return;
+    began = true;
     // The rules can only answer for an event once the server has it.
     for (const d of s.docs) if (!d.metadata.hasPendingWrites) onServer.add(d.id);
     lists[key] = new Map(s.docs.map(d => [d.id, d.data()]));
     if (!ready()) return;
     const all = new Set([...lists.mine.keys(), ...lists.invited.keys()]);
-    for (const [id, stop] of stopPicks) if (!all.has(id)) { stop(); stopPicks.delete(id); picks.delete(id); }
+    for (const [id, stop] of stopPicks) if (!all.has(id)) { stop(); stopPicks.delete(id); picks.delete(id); stored.delete(id); }
     for (const id of all) if (!stopPicks.has(id) && onServer.has(id)) watchPicks(id);
     readPhotos();
     draw();
   }, fail);
 }
+// Without a connection and without storage, a new start knows nothing at first. What is on screen is better.
+const nothingYet = s => s.empty && s.metadata.fromCache;
 function watchPicks(id) {
+  let began = false;
   stopPicks.set(id, F.onSnapshot(F.collection(db, 'events', id, 'picks'), { includeMetadataChanges: true }, s => {
+    if (!began && nothingYet(s) && Object.keys(stored.get(id) || {}).length) return;
+    began = true;
     const before = picks.get(id);
-    picks.set(id, Object.fromEntries(s.docs.map(d => {
+    stored.set(id, Object.fromEntries(s.docs.map(d => {
       const { ids = {}, at } = d.data({ serverTimestamps: 'estimate' });
       return [d.id, { ids, at, pending: d.metadata.hasPendingWrites }];
     })));
+    mix(id);
     if (id === eventId || !eventId) refresh();
     if (before && id === eventId && runs(event())) tellChanges(before);
   }, e => {
@@ -203,6 +227,7 @@ function watchPicks(id) {
     lists.mine.delete(id);
     lists.invited.delete(id);
     picks.delete(id);
+    stored.delete(id);
     readPhotos();
     draw();
   }));
@@ -225,6 +250,7 @@ function readPhotos() {
   for (const name of cards.keys()) if (old[name] !== ids[name] || before[name] !== renamed[name]) { cards.delete(name); bigs.delete(name); }
 }
 function openEvent(id) {
+  taps?.send();
   eventId = id;
   hunt = null;
   who = '';
@@ -329,7 +355,7 @@ function drawHome() {
     const state = isGroup(e) ? runs(e) ? `Shared with ${e.people.length} ${e.people.length === 1 ? 'person' : 'people'}` : `Shared by ${nameOf(e, e.ownerEmail)}` : `${(runs(e) ? pickedByAny(id, e).length : chosen(e, user, id))} selected so far`;
     const b = button('', () => openEvent(id), 'event');
     b.append(...cover(id, e), ...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', '', state));
-    return b;
+    return isFinished(e) ? el('div', '', '', b, el('div', 'quiet', '', Object.assign(button('Finished? You can delete this event', () => removeEvent(id)), { ariaLabel: `Finished? You can delete this event: ${e.title}` }))) : b;
   };
   const tiles = map => el('div', 'events', '', ...[...map].sort((a, b) => a[1].title.localeCompare(b[1].title)).map(([id, e]) => tile(id, e)));
   const invited = new Map([...lists.invited].filter(([, e]) => !runs(e)));
@@ -740,7 +766,7 @@ function drawPanels() {
   if (runs(e)) {
     const save = saveButtons(() => pickedByAny(eventId, e));
     save[0]?.classList.add('main');
-    const head = topOf(e, `${pickedByAny(eventId, e).length} of ${names.length} photos selected`, save, [button('Edit event', () => edit(eventId)), button('Update photos', updatePhotos), button('Delete event', removeEvent)]);
+    const head = topOf(e, `${pickedByAny(eventId, e).length} of ${names.length} photos selected`, save, [button('Edit event', () => edit(eventId)), button('Update photos', updatePhotos), button('Delete event', () => removeEvent(eventId))]);
     parts.push(el('div', 'panel', '', head, el('div', 'people2', '', ...e.people.map(p => {
       const { at } = pickOf(eventId, p), n = chosen(e, p, eventId);
       return el('div', 'person', '', el('div', '', '', el('b', '', nameOf(e, p)), el('small', '', nameOf(e, p) === p ? '' : p)),
@@ -788,7 +814,26 @@ function marks() {
 }
 
 // ---------- Choosing ----------
-const pickDoc = email => F.doc(db, 'events', eventId, 'picks', email);
+function mix(id) {
+  const all = stored.get(id);
+  if (all) picks.set(id, taps.has(id) ? { ...all, [user]: { ...all[user], ids: taps.over(id, all[user]?.ids), pending: true } } : all);
+}
+// Merges photo by photo, so two phones or tabs never overwrite each other.
+const savePicks = (id, photos) => F.setDoc(F.doc(db, 'events', id, 'picks', user),
+  { ids: Object.fromEntries(Object.entries(photos).map(([name, on]) => [name, on ? true : F.deleteField()])), at: F.serverTimestamp() }, { merge: true })
+  .catch(e => id === eventId ? fail(e) : console.error(e)); // an event left earlier can be gone by now
+// Sends the waiting selections. True once the server has everything, false when that takes too long.
+async function allSaved() {
+  const late = new Promise(r => setTimeout(r, 5000, false));
+  do { // again for photos tapped while waiting
+    taps?.send();
+    if (!await Promise.race([F.waitForPendingWrites(db).then(() => true, () => false), late])) return false;
+  } while (taps?.any());
+  return true;
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) taps?.send(); });
+addEventListener('pagehide', () => taps?.send(), true); // before Firestore closes itself
+addEventListener('online', () => taps?.recover()); // of a tab that was closed offline, before they are too old
 function pick(name, on) {
   if (!canPick()) return;
   remember(name);
@@ -797,8 +842,9 @@ function pick(name, on) {
   const c = cards.get(name); // the stamp comes down once
   c?.classList.add('fresh');
   setTimeout(() => c?.classList.remove('fresh'), 400);
-  // Merges one photo at a time, so two phones or tabs never overwrite each other.
-  F.setDoc(pickDoc(user), { ids: { [name]: on ? true : F.deleteField() }, at: F.serverTimestamp() }, { merge: true }).catch(fail);
+  taps.add(eventId, name, on);
+  mix(eventId);
+  refresh(); // shown at once, saved a little later
 }
 
 // Remembers the last photo on this device, so choosing can continue after a break.
@@ -1182,14 +1228,16 @@ async function updatePhotos(ev) {
   b.disabled = false;
   b.textContent = 'Update photos';
 }
-async function removeEvent() {
-  const id = eventId;
-  if (!confirm(`Delete "${event().title}"? Everyone loses access, and the selections and shared groups are gone. Photos in Google Drive are not touched.`)) return;
+async function removeEvent(id) {
+  const e = lists.mine.get(id), first = e.private ? 'Copy photo names' : 'Download or Copy to Google Drive';
+  if (!confirm(`Delete "${e.title}"? Everyone loses access, and the selections and shared groups are gone. Photos in Google Drive are not touched.\n\nTo keep the selection, press Cancel, open the event and use ${first} first.`)) return;
   try {
+    // A selection of my own that arrives after the event is gone would be left behind.
+    if (!await allSaved()) { $('error').textContent = 'Still saving. Check your connection and try again.'; return scrollTo(0, 0); }
     const batch = await wholeEvent(id);
     openEvent('');
     await batch.commit();
-  } catch (e) { fail(e); }
+  } catch (e) { fail(e); scrollTo(0, 0); } // the message is at the top
 }
 // Deletes an event with its selections and groups: all of it goes, or nothing.
 async function wholeEvent(id) {
@@ -1311,15 +1359,18 @@ $('event').onsubmit = async ev => {
 
 // ---------- Leaving ----------
 const saving = () => [...picks.values()].some(p => p[user]?.pending);
-addEventListener('beforeunload', e => { if (saving()) e.preventDefault(); });
+addEventListener('beforeunload', e => { if (leaving) return; taps?.send(); if (saving()) e.preventDefault(); });
 $('out').onclick = async () => {
-  if (saving()) return void ($('error').textContent = 'Still saving. Wait until it finishes, then sign out.');
-  await signOut();
+  $('out').disabled = true;
+  taps?.recover(); // with those of other tabs
+  if (await allSaved()) return signOut();
+  $('out').disabled = false;
+  $('error').textContent = 'Still saving. Wait until it finishes, then sign out.';
 };
 async function signOut() { // and leaves nothing on this device
   try {
     leaving = true;
-    for (const key of Object.keys(localStorage)) if (/^(last|face|face2|seen|not|people):/.test(key)) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (/^(last|face|face2|seen|not|people|taps):/.test(key)) localStorage.removeItem(key);
     $('main').replaceChildren();
     await Promise.race([Face.forgetPhotos().catch(console.error), new Promise(r => setTimeout(r, 2000))]);
     await A.signOut(auth);
@@ -1333,6 +1384,7 @@ async function signOut() { // and leaves nothing on this device
 // ---------- Deleting my account ----------
 const viaGoogle = () => auth.currentUser.providerData.some(p => p.providerId === 'google.com');
 function askErase() {
+  taps.recover(); // saved by the time the password is typed
   const many = (n, one, more) => n ? [`${n} ${n === 1 ? one : more}`] : [];
   const invited = [...lists.invited.values()].filter(e => !runs(e)).length;
   $('erase').reset();

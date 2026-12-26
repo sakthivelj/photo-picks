@@ -7,6 +7,8 @@ export function groups(names, picks) {
   }
   return by;
 }
+// Whole days from today until a date such as "2027-01-15". Negative when it has passed, NaN without a date.
+export const daysLeft = (due, today = new Date()) => Math.round((new Date(due + 'T00:00') - new Date(today).setHours(0, 0, 0, 0)) / 864e5);
 // "Haldi / IMG_001.jpg" without its section.
 export const baseOf = name => name.includes(' / ') ? name.slice(name.indexOf(' / ') + 3) : name;
 // Lists the files of a folder as { photos: name -> file id, renamed: name -> what Drive calls it now }.

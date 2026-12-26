@@ -1,0 +1,9 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "events", "fieldPath": "photos", "indexes": [] },
+    { "collectionGroup": "events", "fieldPath": "renamed", "indexes": [] },
+    { "collectionGroup": "groups", "fieldPath": "photos", "indexes": [] },
+    { "collectionGroup": "picks", "fieldPath": "ids", "indexes": [] }
+  ]
+}

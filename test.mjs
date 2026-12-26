@@ -3,15 +3,17 @@
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { groups, byName } from './groups.js';
+import { mock } from 'node:test';
+import { groups, byName, daysLeft } from './groups.js';
+import { collectTaps, pauseWhenAway } from './quota.js';
 import { fakeDrive } from './drive-script/fake.mjs';
 
 // Browsers keep files for 10 minutes. The number after ?v= changes with the files, so a new page never runs old code.
 const text = f => readFileSync(new URL(f, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-const files = ['index.html', 'app.js', 'film.js', 'style.css', 'config.js', 'groups.js', 'face.js', 'face-worker.js'], stamps = /\?v=\w{8}\b/g;
+const files = ['index.html', 'app.js', 'film.js', 'style.css', 'config.js', 'groups.js', 'quota.js', 'face.js', 'face-worker.js'], stamps = /\?v=\w{8}\b/g;
 const version = createHash('sha1').update(files.slice(1).map(f => text(f).replace(stamps, '')).join('')).digest('hex').slice(0, 8);
 if (process.argv.includes('--stamp')) { for (const f of files) if (text(f).match(stamps)) writeFileSync(new URL(f, import.meta.url), text(f).replace(stamps, '?v=' + version)); process.exit(); }
-assert.deepEqual(files.flatMap(f => text(f).match(stamps) || []), Array(7).fill('?v=' + version), 'run: node test.mjs --stamp');
+assert.deepEqual(files.flatMap(f => text(f).match(stamps) || []), Array(8).fill('?v=' + version), 'run: node test.mjs --stamp');
 
 assert.deepEqual(groups(['a', 'b', 'c', 'd'], [{ a: 1, b: 1 }, { a: 1, c: 1 }]), [{ count: 2, names: ['a'] }, { count: 1, names: ['b', 'c'] }]);
 assert.deepEqual(groups(['a', 'b'], [{ b: 1 }]), [{ count: 1, names: ['b'] }]);
@@ -23,6 +25,77 @@ assert.deepEqual(byName(listed(['D', '2.jpg'], ['B', 'x.jpg']), before), { photo
 assert.deepEqual(byName(listed(['N', '1.jpg']), before), { photos: { '1.jpg': 'N' }, renamed: {} }, 'a photo uploaded again keeps its selection');
 assert.deepEqual(byName(listed(['A', 'Haldi / a.jpg'], ['B', 'Haldi / a.jpg'])), { photos: { 'Haldi / a.jpg': 'A', 'Haldi / a.jpg (2)': 'B' }, renamed: {} });
 assert.deepEqual(byName(listed(['A', 'New / a.jpg'], ['B', 'New / a.jpg']), { 'Haldi / a.jpg': 'A', 'Haldi / a.jpg (2)': 'B' }).renamed, {}, 'moved is not renamed');
+
+// An event counts as finished more than 90 days after its last date, and never without one.
+const on = d => new Date(d + 'T15:00');
+assert.deepEqual([daysLeft('2027-01-15', on('2027-01-15')), daysLeft('2027-01-15', on('2027-04-15')), daysLeft('2027-01-15', on('2027-04-16'))], [0, -90, -91]);
+assert.ok(!(daysLeft('') < -90) && !(daysLeft(undefined) < -90));
+
+// Taps are saved together. device is what stays when the page closes; saves is what reached the database.
+let device = null, saves = [], answers = [];
+const open = () => collectTaps({ read: () => JSON.parse(device), write: all => { device = JSON.stringify(all); },
+  save: (event, photos) => { saves.push([event, photos]); return new Promise((ok, no) => answers.push({ ok, no })); } });
+const settle = async () => { for (const a of answers.splice(0)) a.ok(); await new Promise(r => setImmediate(r)); };
+const fresh = () => { device = null; saves = []; answers = []; return open(); };
+mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+let t = fresh();
+for (const p of ['a', 'b', 'c', 'd', 'e']) { t.add('E', p, true); mock.timers.tick(300); }
+assert.deepEqual([saves.length, Object.keys(t.over('E')).length], [0, 5], 'shown before it is saved');
+mock.timers.tick(1700);
+assert.deepEqual(saves, [['E', { a: true, b: true, c: true, d: true, e: true }]], '5 quick taps make 1 write');
+assert.ok(t.has('E') && device.includes('"e"'), 'kept until the server has it');
+await settle();
+assert.deepEqual([t.has('E'), device], [false, '{}']);
+t = fresh();
+t.add('E', 'a', true); t.add('E', 'a', false);
+assert.deepEqual(t.over('E', { a: true, b: true }), { b: true });
+mock.timers.tick(2000);
+assert.deepEqual(saves, [['E', { a: false }]], 'select then unselect keeps only the final state');
+t = fresh();
+for (let i = 0; i < 12; i++) { t.add('E', 'p' + i, true); mock.timers.tick(1000); }
+assert.deepEqual([saves.length, Object.keys(saves[0][1]).length], [1, 10], 'at most 10 seconds after the first tap');
+mock.timers.tick(2000);
+assert.equal(saves.length, 2);
+t = fresh();
+t.add('E', 'a', true); t.add('E2', 'b', false); // the page closes before the save
+assert.equal(saves.length, 0);
+t = open(); t.recover();
+assert.deepEqual(saves, [['E', { a: true }], ['E2', { b: false }]], 'recovery after closing');
+await settle();
+open().recover();
+assert.equal(saves.length, 2, 'sent only once');
+t = fresh();
+t.add('E', 'a', true); t.send(); t.add('E', 'a', false); // tapped again while the first save is on its way
+await settle();
+assert.deepEqual([t.over('E', { a: true }), JSON.parse(device).E.a[0]], [{}, false], 'the answer to an old save does not drop a newer tap');
+t.send(); answers.splice(0)[0].no(new Error('refused')); await settle();
+assert.deepEqual([t.has('E'), device], [false, '{}'], 'a refused save is not repeated for ever');
+t = fresh();
+const tab2 = open();
+t.add('E', 'a', true); tab2.add('E', 'b', true); t.send(); await settle();
+assert.deepEqual(Object.keys(JSON.parse(device).E), ['b'], 'tabs leave the taps of each other alone');
+
+// Live updates pause after 5 minutes in the background, and not before the selections are saved.
+const page = Object.assign(new EventTarget(), { hidden: false }), log = [], turnTo = hidden => { page.hidden = hidden; page.dispatchEvent(new Event('visibilitychange')); };
+const pass = async minutes => { mock.timers.tick(minutes * 60000); await new Promise(r => setImmediate(r)); };
+let savedAll = true;
+pauseWhenAway({ page, ready: async () => { log.push('save'); return savedAll; }, pause: () => log.push('pause'), resume: () => log.push('resume') });
+turnTo(true); await pass(4.9); turnTo(false); await pass(9);
+assert.deepEqual(log, [], 'a short look away changes nothing');
+turnTo(true); await pass(5); await pass(60); turnTo(false); turnTo(false);
+assert.deepEqual(log.splice(0), ['save', 'pause', 'resume']);
+savedAll = false; turnTo(true); await pass(5);
+assert.deepEqual(log.splice(0), ['save'], 'nothing is paused while a save waits for a connection');
+savedAll = true; await pass(5);
+assert.deepEqual(log.splice(0), ['save', 'pause']);
+turnTo(false); turnTo(true); mock.timers.tick(5 * 60000); turnTo(false); await pass(0);
+assert.deepEqual(log.splice(0), ['resume', 'save'], 'coming back during the save cancels the pause');
+mock.timers.reset();
+
+// A field without an index cannot be searched, so nothing that app.js searches by may be listed.
+const { indexes, fieldOverrides } = JSON.parse(text('firestore.indexes.json')), searched = [...text('app.js').matchAll(/F\.(?:where|orderBy)\('(\w+)'/g)].map(m => m[1]);
+assert.deepEqual([...new Set(searched)].sort(), ['event', 'host', 'owner', 'people']);
+assert.deepEqual([indexes, fieldOverrides.map(f => `${f.collectionGroup}.${f.fieldPath}`), fieldOverrides.flatMap(f => f.indexes)], [[], ['events.photos', 'events.renamed', 'groups.photos', 'picks.ids'], []]);
 
 const DB = 'http://127.0.0.1:8080/v1/projects/demo-wedding/databases/(default)/documents';
 const AUTH = 'http://127.0.0.1:9099/';
@@ -47,7 +120,7 @@ const str = stringValue => ({ stringValue }), map = fields => ({ mapValue: { fie
 
 const owner = await person('owner@wedding.example'), studio = await person('studio@test.example'), rival = await person('rival@test.example');
 const ann = await person('ann@test.example'), bob = await person('bob@test.example');
-const fresh = await signUp('typed@test.example'), typed = { token: fresh.idToken, uid: fresh.localId, email: 'typed@test.example' }; // never confirmed
+const unconfirmed = await signUp('typed@test.example'), typed = { token: unconfirmed.idToken, uid: unconfirmed.localId, email: 'typed@test.example' }; // never confirmed
 const event = (by, people, more) => ({ owner: str(by.uid), ownerEmail: str(by.email), title: str('Wedding'), folder: str('folder-studio'), private: { booleanValue: false },
   photos: map({}), labels: map({}), people: { arrayValue: { values: people.map(str) } }, ...more });
 const E = `events/${studio.uid}event1`, guests = ['ann@test.example', 'bob@test.example', 'typed@test.example'];
@@ -113,6 +186,19 @@ for (const who of [bob, studio, rival, typed, null]) assert.equal(await call(who
 for (const who of [studio, bob]) assert.equal(await call(who, 'GET', E + '/picks'), 200);
 for (const who of [rival, typed, null]) assert.equal(await call(who, 'GET', E + '/picks'), 403);
 assert.equal(await call(ann, 'PATCH', A, { ...ids, x: str('x') }), 403);
+
+// Grouped taps reach the database as one write, and leave what another phone chose.
+let writes = 0;
+const grouped = collectTaps({ read: () => null, write() {}, quiet: 50, save: async (_, photos) => {
+  writes++;
+  const names = Object.keys(photos), on = names.filter(n => photos[n]);
+  assert.equal(await call(ann, 'PATCH', A, { ids: map(Object.fromEntries(on.map(n => [n, { booleanValue: true }]))) }, '?' + names.map(n => 'updateMask.fieldPaths=ids.' + n).join('&')), 200);
+} });
+for (const p of ['b', 'c', 'd', 'e', 'f']) grouped.add('E', p, true);
+grouped.add('E', 'f', false);
+while (grouped.has('E')) await new Promise(r => setTimeout(r, 20));
+const chosenNow = (await (await fetch(`${DB}/${A}`, { headers: { Authorization: 'Bearer ' + ann.token } })).json()).fields.ids.mapValue.fields;
+assert.deepEqual([writes, Object.keys(chosenNow).sort()], [1, ['a', 'b', 'c', 'd', 'e']]);
 
 // A selection can change at any time. The time of the change comes from the server. Selections sent as final before stay open too.
 const stamp = (who, path) => post(DB + ':commit', { writes: [{ update: { name: DB.slice(DB.indexOf('projects/')) + '/' + path, ...{ fields: ids } }, updateMask: { fieldPaths: ['ids'] }, updateTransforms: [{ fieldPath: 'at', setToServerValue: 'REQUEST_TIME' }] }] }, who.token);

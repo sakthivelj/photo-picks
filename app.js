@@ -1,6 +1,6 @@
-import { firebaseConfig, driveScript } from './config.js?v=a69cdb23';
-import { groups, byName, baseOf } from './groups.js?v=a69cdb23';
-import * as Face from './face.js?v=a69cdb23';
+import { firebaseConfig, driveScript } from './config.js?v=28013f76';
+import { groups, byName, baseOf } from './groups.js?v=28013f76';
+import * as Face from './face.js?v=28013f76';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
 

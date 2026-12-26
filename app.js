@@ -67,7 +67,9 @@ function say(text) { // stays for a while, even when new data redraws the page
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => { notice = ''; draw(); }, 6000);
 }
-const fail = e => { console.error(e); $('error').textContent = explain(e); };
+// The loading screen stays until there is something to show.
+function booted() { $('boot')?.classList.add('done'); setTimeout(() => $('boot')?.remove(), 400); }
+const fail = e => { booted(); console.error(e); $('error').textContent = explain(e); };
 
 // ---------- Signing in ----------
 const note = text => { $('loginNote').textContent = text; };
@@ -115,7 +117,7 @@ $('reset').onclick = async () => {
 A.onAuthStateChanged(auth, u => {
   $('welcome').hidden = !!u;
   $('top').hidden = !u;
-  if (!u) { if (user && !leaving) location.reload(); return; } // signed out in another tab
+  if (!u) { booted(); if (user && !leaving) location.reload(); return; } // signed out in another tab
   if (user) return location.reload(); // someone else signed in from another tab
   user = u.email.toLowerCase();
   uid = u.uid;
@@ -131,6 +133,7 @@ A.onAuthStateChanged(auth, u => {
 });
 
 function askToConfirm(u) {
+  booted();
   $('home').hidden = true;
   const again = button('Send the email again', async () => {
     try { await A.sendEmailVerification(u, { url: site }); again.textContent = 'Sent'; again.disabled = true; } catch (e) { fail(e); }
@@ -192,6 +195,7 @@ function readPhotos() {
 function openEvent(id) {
   eventId = id;
   hunt = null;
+  who = '';
   pointing = false;
   tab = '';
   part = null;
@@ -201,6 +205,7 @@ function openEvent(id) {
   readPhotos();
   draw();
   scrollTo(0, 0);
+  if (!still.matches) $('main').animate([{ opacity: 0, translate: '0 14px' }, {}], { duration: 260, easing: 'ease-out' });
 }
 $('home').onclick = () => openEvent('');
 
@@ -212,23 +217,29 @@ function refresh() {
   else draw();
 }
 
+// Empty frames in the place of the photos that are on their way.
+function loading() {
+  if ($('main').querySelector('.blank')) return;
+  $('main').replaceChildren(Object.assign(el('p', 'help', 'Loading your photos'), { role: 'status' }), el('div', 'grid', '', ...Array.from({ length: 12 }, () => el('div', 'blank'))));
+}
 function draw() {
   const e = event();
   $('home').hidden = !eventId;
-  $('title').textContent = e?.title || 'Pick My Frames';
+  $('title').textContent = 'Pick My Frames';
   $('status').textContent = notice;
-  if (!ready()) return void ($('main').textContent = 'Loading…');
+  if (!ready()) return loading();
+  booted();
   if (!eventId) return drawHome();
   if (!e) return void $('main').replaceChildren(el('div', 'empty', '', el('p', '', `This event is not shared with ${user}. Ask the person who invited you which email they used.`)));
   if (isGroup(e)) return drawGroup(e);
-  if (!picks.has(eventId)) return void ($('main').textContent = 'Loading…');
+  if (!picks.has(eventId)) return loading();
   seen(eventId);
   tab ||= runs(e) ? 'sel' : 'all';
   const bar = el('div', 'bar');
   if (canPick() && !pointing) bar.append(chooseButton());
-  for (const [key, text] of [['all', 'All photos'], ['sel', 'Selected photos'], ['me', 'Photos of me']])
+  for (const [key, text] of [['all', 'All photos'], ['sel', 'Selected photos'], ['me', 'People']])
     bar.append(Object.assign(button(text, () => { tab = key; pointing = false; draw(); }, tab === key ? 'on' : ''), { id: 'tab-' + key }));
-  $('main').replaceChildren(el('div', '', ''), bar, ...(tab === 'all' ? [...partButtons(), all()] : tab === 'me' ? [...partButtons(), ...photosOfMe()] : selected(e)));
+  $('main').replaceChildren(el('div', '', ''), bar, ...(tab === 'all' ? [...partButtons(), all()] : tab === 'me' ? [peopleButtons(), ...partButtons(), ...photosOfPerson()] : selected(e)));
   $('main').firstChild.id = 'panels';
   drawPanels();
   marks();
@@ -263,12 +274,26 @@ function saveButtons(list) {
   return [button('Copy to Google Drive', () => copyToDrive(list())), button('Download', () => download(list()))].map(b => Object.assign(b, { disabled: !list().length }));
 }
 
+// Up to three photos of an event, the selected ones first. Restricted folders have no cover.
+function cover(id, e) {
+  if (e.private) return [];
+  const first = isGroup(e) ? [] : pickedByAny(id, e), photos = [...new Set([...first, ...Object.keys(e.photos).sort()])].slice(0, 3);
+  return [el('div', 'cover', '', ...(photos.length === 2 ? photos.slice(0, 1) : photos).map(n => {
+    const img = Object.assign(el('img'), { alt: '', onerror: () => { img.onerror = () => img.remove(); img.src = sources[1](encodeURIComponent(e.photos[n]), 480); } });
+    img.src = sources[0](encodeURIComponent(e.photos[n]), 480);
+    return img;
+  }))];
+}
+// The top of an event or group: its name, how far it is, and what to do with it.
+const topOf = (e, line, actions, quiet = []) => el('div', 'top', '', el('div', '', '', el('h1', '', e.title), el('p', 'count2', line), ...(e.due ? [el('p', isLate(e) ? 'late' : 'help', dueText(e))] : [])),
+  el('div', 'actions', '', ...actions), ...(quiet.length ? [el('div', 'quiet', '', ...quiet)] : []));
+
 function drawHome() {
   if (document.activeElement?.id === 'myName') return; // do not wipe a name being typed; leaving the box redraws
   const tile = (id, e) => {
     const state = isGroup(e) ? runs(e) ? `Shared with ${e.people.length} ${e.people.length === 1 ? 'person' : 'people'}` : `Shared by ${nameOf(e, e.ownerEmail)}` : `${(runs(e) ? pickedByAny(id, e).length : chosen(e, user, id))} selected so far`;
     const b = button('', () => openEvent(id), 'event');
-    b.append(...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', '', state));
+    b.append(...cover(id, e), ...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', '', state));
     return b;
   };
   const tiles = map => el('div', 'events', '', ...[...map].sort((a, b) => a[1].title.localeCompare(b[1].title)).map(([id, e]) => tile(id, e)));
@@ -287,12 +312,17 @@ function drawHome() {
 const myName = () => auth.currentUser?.displayName || '';
 const read = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const write = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage is off */ } };
-const myFace = () => read('face2:' + uid);
+// The person being searched for: '' is me, otherwise the id of someone I named. Their faces stay on this device too.
+let who = '';
+const others = () => read('people:' + uid) || [];
+const whoName = () => others().find(p => p.id === who)?.name || '';
+const faceKey = (id = who) => 'face2:' + uid + (id && ':' + id), notKey = (id = who) => 'not:' + uid + (id && ':' + id);
+const myFace = () => read(faceKey());
 const wasSeen = id => !!read('seen:' + uid)?.includes(id);
 function seen(id) { if (!wasSeen(id)) write('seen:' + uid, [...read('seen:' + uid) || [], id]); }
 function avatar() {
   const face = myFace();
-  return face ? Object.assign(el('img', 'avatar'), { src: face.picture, alt: 'My face' }) : el('span', 'avatar', (myName() || user)[0].toUpperCase());
+  return face ? Object.assign(el('img', 'avatar'), { src: face.picture, alt: whoName() || 'My face' }) : el('span', 'avatar', (myName() || user)[0].toUpperCase());
 }
 function profile() {
   const name = Object.assign(el('input'), { value: myName(), placeholder: 'Your name', maxLength: 60, ariaLabel: 'Your name', id: 'myName' });
@@ -303,12 +333,34 @@ function profile() {
   return el('section', 'panel profile', '', avatar(), el('div', '', '', name, el('small', '', user)), ...faceButtons());
 }
 function faceButtons() {
-  return myFace() ? [button('Scan again', scan), button('Delete my face', () => { localStorage.removeItem('face2:' + uid); hunt = null; draw(); })] : [button('Scan my face', scan)];
+  if (who) return [button('Rename', renamePerson), button('Delete person', deletePerson)];
+  return myFace() ? [button('Scan again', scan), button('Delete my face', () => { localStorage.removeItem(faceKey()); hunt = null; draw(); })] : [button('Scan my face', scan)];
 }
 
-// ---------- Photos of me ----------
-let pointing = false; // choosing my face from the event's photos
-let hunt; // { far: photo id -> how different its closest face is from mine, running, failed }
+// ---------- People ----------
+let pointing = false; // choosing a face from the event's photos: 'me' for mine, 'add' for someone else's
+let hunt; // { far: photo id -> how different its closest face is from the person's, running, failed }
+function peopleButtons() {
+  const one = (id, name) => {
+    const face = read(faceKey(id)), b = button('', () => { who = id; hunt = null; draw(); }, who === id ? 'on' : '');
+    b.append(...(face ? [Object.assign(el('img'), { src: face.picture, alt: '' })] : []), name);
+    return Object.assign(b, { ariaPressed: who === id });
+  };
+  return el('div', 'parts people', '', one('', 'Me'), ...others().map(p => one(p.id, p.name)), button('+ Add person', () => point('add')));
+}
+function renamePerson() {
+  pickFace('Change the name');
+  askName(myFace(), name => { write('people:' + uid, others().map(p => p.id === who ? { ...p, name } : p)); $('scanner').close(); draw(); }, whoName());
+}
+function deletePerson() {
+  if (!confirm(`Delete ${whoName()} from your people? Photos and selections are not touched.`)) return;
+  localStorage.removeItem(faceKey());
+  localStorage.removeItem(notKey());
+  write('people:' + uid, others().filter(p => p.id !== who));
+  who = '';
+  hunt = null;
+  draw();
+}
 // Photos looked at before are remembered on this device.
 function startHunt(face) {
   if (hunt) return hunt.loaded;
@@ -317,15 +369,15 @@ function startHunt(face) {
     .then(() => { h.ready = true; if (h === hunt && tab === 'me') draw(); });
 }
 const distance = (name, no) => no.has(ids[name]) ? 9 : hunt.far.get(ids[name]) ?? 9;
-function photosOfMe() {
+function photosOfPerson() {
   shown = [];
-  const face = myFace();
+  const face = myFace(), name = whoName();
   if (!face) return [el('div', 'empty', '', el('h2', '', 'Find photos of you'),
     el('p', '', 'Scan your face once, and this page finds the photos you are in.'),
-    el('p', 'help', 'Your camera picture and face map stay on this device. They are not uploaded.'), el('div', 'row', '', button('Scan my face', scan, 'main'), button('Choose from these photos', point)))];
+    el('p', 'help', 'Your camera picture and face map stay on this device. They are not uploaded.'), el('div', 'row', '', button('Scan my face', scan, 'main'), button('Choose from these photos', () => point('me'))))];
   startHunt(face);
-  if (!hunt.ready) return [el('p', 'help', 'Loading…')];
-  const all = inPart(), left = all.filter(n => !hunt.far.has(ids[n])).length, no = new Set(read('not:' + uid)), how = n => distance(n, no);
+  if (!hunt.ready) return [el('p', 'help', 'Loading'), el('div', 'grid', '', ...Array.from({ length: 4 }, () => el('div', 'blank')))];
+  const all = inPart(), left = all.filter(n => !hunt.far.has(ids[n])).length, no = new Set(read(notKey())), how = n => distance(n, no);
   // In the order they were found while searching, so photos do not jump about. Best match first at the end.
   const place = new Map([...hunt.far.keys()].map((id, i) => [id, i]));
   const found = all.filter(n => how(n) < Face.MAYBE).sort((a, b) => hunt.running ? place.get(ids[a]) - place.get(ids[b]) : how(a) - how(b));
@@ -334,24 +386,24 @@ function photosOfMe() {
   const line = Object.assign(el('p', 'help'), { id: 'hunt' });
   const go = hunt.running ? button('Stop', () => { hunt.running = false; draw(); }) : left ? button(left === all.length ? `Search ${left} photos` : `Search the other ${left} photos`, search, 'main') : null;
   setTimeout(huntLine);
-  return [el('div', 'panel profile', '', avatar(), el('div', '', '', el('h2', '', myName() || 'My face'), line), ...(go ? [go] : []), ...(hunt.running ? [] : faceButtons())),
-    ...[[sure, 'Photos of you'], [maybe, 'Maybe you']].filter(([list]) => list.length).map(([list, title]) => el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${list.length})`)), el('div', 'grid', '', ...list.map(n => el('div', '', '', card(n), el('div', 'verdict', '', ...(list === maybe ? [button('Yes, me', () => thatIsMe(n))] : []), button('Not me', () => { write('not:' + uid, [...no, ids[n]]); draw(); })))))))];
+  return [el('div', 'panel profile', '', avatar(), el('div', '', '', el('h2', '', name || myName() || 'My face'), line), ...(go ? [go] : []), ...(hunt.running ? [] : faceButtons())),
+    ...[[sure, `Photos of ${name || 'you'}`], [maybe, `Maybe ${name || 'you'}`]].filter(([list]) => list.length).map(([list, title]) => el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${list.length})`)), el('div', 'grid', '', ...list.map(n => el('div', '', '', card(n), el('div', 'verdict', '', ...(list === maybe ? [button(name ? 'Yes' : 'Yes, me', () => confirmFace(n))] : []), button(name ? 'No' : 'Not me', () => { write(notKey(), [...no, ids[n]]); draw(); })))))))];
 }
 // Someone who confirms a photo teaches the search what they look like in it.
-async function thatIsMe(name) {
-  const face = myFace(), faces = (await Face.kept([ids[name]])).get(ids[name]);
-  if (!faces?.length) return;
+async function confirmFace(name) {
+  const face = myFace(), h = hunt, faces = (await Face.kept([ids[name]])).get(ids[name]);
+  if (!faces?.length || h !== hunt) return; // another person was opened meanwhile
   face.maps = [...face.maps, Face.plain(Face.mostLike(faces, face.maps))].slice(-24);
-  write('face2:' + uid, face);
-  const known = await Face.kept([...hunt.far.keys()]);
-  for (const [id, f] of known) hunt.far.set(id, Face.closest(f, face.maps));
+  write(faceKey(), face);
+  const known = await Face.kept([...h.far.keys()]);
+  for (const [id, f] of known) h.far.set(id, Face.closest(f, face.maps));
   draw();
 }
 function huntLine() {
   if (!$('hunt') || !hunt) return;
   const all = inPart(), done = all.filter(n => hunt.far.has(ids[n])).length;
   $('hunt').textContent = (hunt.running ? hunt.started ? `Looked at ${done} of ${all.length} photos. Keep this page open.` : 'Getting ready. The first time takes up to a minute.'
-    : done === all.length ? shown.length ? 'All photos searched, best match first.' : 'All photos searched, but you were not found. Scan again in good light, without glasses.'
+    : done === all.length ? shown.length ? 'All photos searched, best match first.' : who ? `All photos searched, but ${whoName()} was not found. Delete this person and add a clearer face.` : 'All photos searched, but you were not found. Scan again in good light, without glasses.'
     : `${done ? done + ' photos searched so far. ' : ''}Searching the rest downloads about ${Math.ceil((all.length - done) * .095) + (done ? 0 : 25)} MB, so use Wi-Fi. It is only needed once.`)
     + (hunt.failed && !hunt.running ? ` ${hunt.failed} photos could not be read. Search again to retry them.` : '');
 }
@@ -397,19 +449,30 @@ async function search() {
 
 // The scan window: camera first, or one photo when there is no camera.
 let scanning = 0;
-function point() {
+function point(whose) {
   $('scanner').close();
-  pointing = true;
+  pointing = whose;
   tab = 'all';
   draw();
   scrollTo(0, 0);
 }
-async function pointAt(name) {
-  const mine = ++scanning;
+function pickFace(title) {
   scan();
   $('scanner').classList.add('picking');
-  $('scanTitle').textContent = 'Which one is you?';
+  $('scanTitle').textContent = title;
   $('scanStart').hidden = $('scanFile').hidden = $('scanPoint').hidden = true;
+}
+// Shows one face with a box for its name.
+function askName(face, done, old = '') {
+  $('scanFaces').replaceChildren(Object.assign(el('img', 'avatar'), { src: face.picture, alt: 'The face you chose' }));
+  $('personName').value = old;
+  $('nameForm').hidden = false;
+  $('nameForm').onsubmit = ev => { ev.preventDefault(); const name = $('personName').value.trim(); if (name) done(name); };
+  $('personName').focus();
+}
+async function pointAt(name) {
+  const mine = ++scanning;
+  pickFace(pointing === 'add' ? 'Tap the face to add' : 'Which one is you?');
   $('scanNote').textContent = 'Looking for faces. The first time takes up to a minute.';
   try {
     const img = await readable(ids[name]), faces = img ? await Face.choices(img) : [];
@@ -420,7 +483,7 @@ async function pointAt(name) {
 }
 function showFaces(faces) {
   $('scanFaces').replaceChildren(...faces.map((f, i) => {
-    const b = button('', () => { if (pointing) { pointing = false; tab = 'me'; } saveFace(f); }, 'face');
+    const b = button('', () => pointing === 'add' ? askName(f, name => addPerson(f, name)) : saveFace(f), 'face');
     b.append(Object.assign(el('img', 'avatar'), { src: f.picture, alt: `Face ${i + 1}` }));
     return b;
   }));
@@ -429,6 +492,7 @@ function scan() {
   $('scanNote').textContent = $('scanText').textContent = '';
   $('scanTitle').textContent = 'Scan my face';
   $('scanner').classList.remove('picking');
+  $('nameForm').hidden = true;
   $('scanFaces').replaceChildren();
   $('scanFile').hidden = false;
   $('scanPoint').hidden = !event(); // the home page has no photos to choose from
@@ -444,12 +508,19 @@ function stepTo(n) {
     for (const e of [$('scanner').querySelector(`[data-ring=${key}]`), $('scanSteps').children[i]]) { e.classList.toggle('now', i === n); e.classList.toggle('done', i < n); }
   });
 }
+function addPerson(face, name) {
+  who = crypto.randomUUID().slice(0, 8);
+  write('people:' + uid, [...others(), { id: who, name }]);
+  saveFace(face);
+}
 function saveFace(face) {
-  write('face2:' + uid, face);
-  localStorage.removeItem('not:' + uid);
+  if (pointing === 'me') who = '';
+  write(faceKey(), face);
+  localStorage.removeItem(notKey());
   hunt = null;
+  if (pointing) { pointing = false; tab = 'me'; }
   $('scanner').close();
-  say('Your face is saved on this device');
+  say(`${who ? whoName() : 'Your face'} is saved on this device`);
   draw();
 }
 $('scanStart').onclick = async () => {
@@ -508,7 +579,7 @@ $('scanPhoto').onchange = async ev => {
     showFaces(faces);
   } catch (e) { console.error(e); if (mine === scanning) $('scanNote').textContent = e.say || 'That photo could not be read. Try another one.'; }
 };
-$('scanPoint').onclick = point;
+$('scanPoint').onclick = () => point('me');
 $('scanCancel').onclick = () => $('scanner').close();
 $('scanner').onclose = () => { scanning++; };
 
@@ -519,11 +590,11 @@ function drawGroup(e) {
   shown = names;
   const photosText = `${names.length} ${names.length === 1 ? 'photo' : 'photos'}`;
   const panel = runs(e) ? el('div', 'panel', '',
-    el('div', 'head', '', el('h2', '', `${photosText} shared with ${e.people.length} ${e.people.length === 1 ? 'person' : 'people'}`), ...(e.people.length < GROUP_MAX ? [button('Share with someone', askInvite, 'main')] : []),
-      ...(lists.invited.has(e.event) ? [button('Add photos', addPhotos)] : []), ...saveButtons(() => names), button('Delete group', removeGroup)),
+    topOf(e, `${photosText} shared with ${e.people.length} ${e.people.length === 1 ? 'person' : 'people'}`, [...(e.people.length < GROUP_MAX ? [button('Share with someone', askInvite, 'main')] : []),
+      ...(lists.invited.has(e.event) ? [button('Add photos', addPhotos)] : []), ...saveButtons(() => names)], [button('Delete group', removeGroup)]),
     ...(e.people.length ? [] : [el('p', 'help', 'Only you can see this group. Share it by typing the email of a friend.')]),
-    ...e.people.map(p => el('div', 'person', '', el('div', '', '', el('b', '', nameOf(e, p)), el('small', '', nameOf(e, p) === p ? '' : p)), button('Send link', () => remind(e, p)), button('Remove', () => removePerson(p)))))
-    : el('div', 'panel', '', el('div', 'head', '', el('h2', '', `${photosText} from ${nameOf(e, e.ownerEmail)}`), ...saveButtons(() => names)));
+    el('div', 'people2', '', ...e.people.map(p => el('div', 'person', '', el('div', '', '', el('b', '', nameOf(e, p)), el('small', '', nameOf(e, p) === p ? '' : p)), button('Send link', () => remind(e, p)), button('Remove', () => removePerson(p))))))
+    : el('div', 'panel', '', topOf(e, `${photosText} from ${nameOf(e, e.ownerEmail)}`, saveButtons(() => names)));
   $('main').replaceChildren(el('div', '', '', ...(copying ? [copying.panel] : [])), panel,
     el('div', 'grid', '', ...names.map(n => runs(e) ? el('div', '', '', card(n), el('div', 'verdict', '', button('Remove from group', () => dropPhoto(n)))) : card(n))));
   $('main').firstChild.id = 'panels';
@@ -546,15 +617,16 @@ function addPhotos() {
   shareInGroup(id);
 }
 
-// Puts my selected photos, or the photos of me, in a new group or in one I made before.
+// Puts my selected photos, or the photos of me or the person opened last, in a new group or in one I made before.
 async function shareInGroup(into = '') {
   const face = myFace(), from = eventId;
   if (face) await startHunt(face);
   if (from !== eventId) return;
-  const no = new Set(read('not:' + uid)), of = { shareMine: mySelection(), shareMe: face ? names.filter(n => distance(n, no) < Face.SURE) : [] };
+  const no = new Set(read(notKey())), of = { shareMine: mySelection(), shareMe: face ? names.filter(n => distance(n, no) < Face.SURE) : [] };
   $('share').reset();
   $('shareError').textContent = '';
   for (const [id, list] of Object.entries(of)) { $(id).disabled = !list.length; $(id + 'Count').textContent = `(${list.length})`; }
+  $('shareWho').textContent = whoName() || 'me';
   $('shareMine').checked = of.shareMine.length > 0;
   $('shareMe').checked = !of.shareMine.length && of.shareMe.length > 0;
   $('shareHelp').hidden = of.shareMe.length > 0;
@@ -564,7 +636,7 @@ async function shareInGroup(into = '') {
   $('share').onsubmit = async ev => {
     ev.preventDefault();
     const list = names.filter(n => Object.keys(of).some(id => $(id).checked && of[id].includes(n))), to = $('shareTo').value, title = $('shareName').value.trim();
-    if (!list.length) return void ($('shareError').textContent = 'Select some photos first, or search Photos of me.');
+    if (!list.length) return void ($('shareError').textContent = 'Select some photos first, or search in People.');
     if (!to && !title) return void ($('shareError').textContent = 'Type a name for the group.');
     const photos = Object.fromEntries(list.map(n => [n, ids[n]]));
     $('shareSave').disabled = true;
@@ -626,25 +698,27 @@ function drawPanels() {
   const e = event(), box = $('panels');
   if (!e || !box) return;
   if (isGroup(e)) return drawGroup(e);
-  if (pointing) return box.replaceChildren(el('div', 'panel profile', '', el('div', '', '', el('h2', '', 'Which photo are you in?'), el('p', 'help', 'Tap a photo where your face is clear and looks at the camera. Then tap your face.')),
+  if (pointing) return box.replaceChildren(el('div', 'panel profile', '', el('div', '', '', el('h2', '', pointing === 'add' ? 'Who do you want to add?' : 'Which photo are you in?'),
+    el('p', 'help', pointing === 'add' ? 'Tap a photo where their face is clear and looks at the camera. Then tap the face and type a name.' : 'Tap a photo where your face is clear and looks at the camera. Then tap your face.')),
     button('Cancel', () => { pointing = false; tab = 'me'; draw(); })));
   $('tab-sel').textContent = `Selected photos (${pickedByAny(eventId, e).length})`;
   const parts = [];
   if (copying) parts.push(copying.panel);
   if (runs(e)) {
-    const head = el('div', 'head', '', el('h2', '', `${pickedByAny(eventId, e).length} of ${names.length} photos selected`), ...saveButtons(() => pickedByAny(eventId, e)),
-      button('Edit event', () => edit(eventId)), button('Update photos', updatePhotos), button('Delete event', removeEvent));
-    parts.push(el('div', 'panel', '', head, ...(e.due ? [el('p', isLate(e) ? 'late' : 'help', dueText(e))] : []), ...e.people.map(p => {
+    const save = saveButtons(() => pickedByAny(eventId, e));
+    save[0]?.classList.add('main');
+    const head = topOf(e, `${pickedByAny(eventId, e).length} of ${names.length} photos selected`, save, [button('Edit event', () => edit(eventId)), button('Update photos', updatePhotos), button('Delete event', removeEvent)]);
+    parts.push(el('div', 'panel', '', head, el('div', 'people2', '', ...e.people.map(p => {
       const { at } = pickOf(eventId, p), n = chosen(e, p, eventId);
       return el('div', 'person', '', el('div', '', '', el('b', '', nameOf(e, p)), el('small', '', nameOf(e, p) === p ? '' : p)),
         el('span', '', n || at ? `${n} selected${at ? ', last change ' + day(at) : ''}` : 'Not started'), button('Send reminder', () => remind(e, p)));
-    })));
+    }))));
   }
   if (isGuest(e)) {
     const n = chosen(e, user, eventId);
     $('status').textContent = notice || `${n} of ${names.length} selected · ${mine().pending ? 'Saving…' : 'Saved'}`;
-    if (!runs(e)) parts.push(el('div', 'panel', '', el('div', 'head', '', el('h2', '', `${n} selected by you`), ...saveButtons(mySelection), ...(e.private ? [] : [button('Share in a group', () => shareInGroup())]),
-      ...(e.people.length < MAX ? [button('Invite someone', askInvite)] : [])), ...(e.due ? [el('p', isLate(e) ? 'late' : '', dueText(e))] : []), el('p', 'help', 'Your photographer sees your selection live. You can select and unselect photos at any time.')));
+    if (!runs(e)) parts.push(el('div', 'panel', '', topOf(e, `${n} of ${names.length} photos selected by you`, [...saveButtons(mySelection), ...(e.private ? [] : [button('Share in a group', () => shareInGroup())]),
+      ...(e.people.length < MAX ? [button('Invite someone', askInvite)] : [])]), el('p', 'help', 'Your photographer sees your selection live. You can select and unselect photos at any time.')));
   }
   box.replaceChildren(...parts);
 }
@@ -654,6 +728,7 @@ function card(name) {
   const img = el('img'), open = button('', () => pointing ? pointAt(name) : show(name), 'open');
   img.alt = name;
   img.loading = 'lazy';
+  img.addEventListener('load', () => img.classList.add('in')); // fades in
   open.append(img);
   const c = el('article', 'card', '', open, el('div', 'info', '', el('div', 'name', baseOf(name)), el('div', 'marks'), button('', () => pick(name, !mine().ids[name]), 'pick')));
   cards.set(name, c);
@@ -736,7 +811,7 @@ async function original(id) {
 // Saves photos one after another or a few at once, and shows the progress above the photos.
 async function work(list, doing, each, lanes, result) {
   const todo = [...list], text = el('p'), stop = button('Stop', () => { job.stop = true; stop.disabled = true; });
-  const job = copying = { panel: el('div', 'panel head', '', text, stop) };
+  const job = copying = { panel: el('div', 'panel working', '', text, stop) };
   let done = 0, missed = 0, problem = '';
   const tell = () => { text.textContent = `${doing}: ${done} of ${list.length} photos. Keep this page open.`; };
   tell();
@@ -850,7 +925,7 @@ function load(img, name, width) {
   if (event().private) return void (width > 480 ? loadPrivate([img], true) : near.observe(img));
   let tries = 0;
   img.onerror = () => { // Drive sometimes refuses when many photos load at once
-    if (++tries > 5) return photoError();
+    if (++tries > 5) { img.classList.add('in'); return photoError(); }
     setTimeout(() => { if (img.dataset.id === id) img.src = sources[tries % 2](encodeURIComponent(id), width); }, tries === 1 ? 0 : 750 * 2 ** tries);
   };
   img.src = sources[0](encodeURIComponent(id), width);
@@ -919,14 +994,34 @@ function show(name) {
   const ready = () => {
     if (current !== name) return;
     $('big').src = full.src;
+    $('big').classList.remove('soft');
+    $('stage').classList.remove('waiting');
     if (next) big(next);
   };
   if (full.naturalWidth) return ready();
+  $('big').classList.toggle('soft', !!small?.naturalWidth);
+  $('stage').classList.toggle('waiting', !small?.naturalWidth);
   if (small?.naturalWidth) $('big').src = small.src; // the small photo, until the large one is here
   else $('big').removeAttribute('src');
   full.addEventListener('load', ready, { once: true });
 }
-const step = d => { const n = order[order.indexOf(current) + d]; if (n) show(n); };
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+const at = x => ({ translate: `calc(-50% + ${x}px) -50%`, transform: `rotate(${x * .025}deg)` });
+// The photo flies off to one side, from where the finger left it, while the next one comes up from behind.
+function leave(way, x) {
+  if (still.matches || !$('big').getAttribute('src')) return;
+  const out = $('big').cloneNode();
+  out.removeAttribute('id');
+  out.alt = '';
+  $('stage').append(out);
+  out.animate([at(x), at(way * innerWidth * 1.15)], { duration: 340, easing: 'cubic-bezier(.3,.5,.4,1)' }).onfinish = () => out.remove();
+  $('big').animate([{ scale: .92, opacity: 0 }, { scale: 1, opacity: 1 }], { duration: 300, easing: 'ease-out' });
+}
+function step(d, way = -d, x = 0) {
+  const n = order[order.indexOf(current) + d];
+  if (n) { leave(way, x); show(n); }
+  else if (x && !still.matches) $('big').animate([at(x), at(0)], { duration: 240, easing: 'ease-out' }); // nothing further: it swings back
+}
 $('prev').onclick = () => step(-1);
 $('next').onclick = () => step(1);
 $('turn').onclick = () => rotate((turn + 3) % 4);
@@ -949,7 +1044,7 @@ function badge(text, good, strength = 1) {
   $('badge').className = good ? 'good' : '';
   $('badge').style.opacity = strength;
 }
-function drag(x) { $('big').style.translate = x ? `calc(-50% + ${x}px) -50%` : ''; }
+function drag(x) { Object.assign($('big').style, x ? at(x) : { translate: '', transform: '' }); }
 function endDrag() { touch = null; drag(0); $('badge').style.opacity = 0; }
 $('stage').addEventListener('touchstart', e => {
   endDrag();
@@ -967,13 +1062,14 @@ $('stage').addEventListener('touchend', e => {
   if (!touch) return;
   const x = e.changedTouches[0].clientX - touch.clientX, y = e.changedTouches[0].clientY - touch.clientY;
   endDrag();
-  if (Math.abs(x) < SWIPE || Math.abs(x) < 2 * Math.abs(y)) return;
-  if (!canPick()) return step(x < 0 ? 1 : -1);
+  if (Math.abs(x) < 2 * Math.abs(y)) return;
+  if (Math.abs(x) < SWIPE) return void (still.matches || $('big').animate([at(x), at(0)], { duration: 240, easing: 'ease-out' }));
+  if (!canPick()) return step(x < 0 ? 1 : -1, Math.sign(x), x);
   const had = !!mine().ids[current], last = current === order.at(-1);
   pick(current, x > 0);
   badge((x > 0 ? 'Selected' : had ? 'Removed' : 'Skipped') + (last ? '. That was the last photo' : ''), x > 0);
   badgeTimer = setTimeout(() => { $('badge').style.opacity = 0; }, last ? 2500 : 700);
-  step(1);
+  step(1, Math.sign(x), x);
 }, { passive: true });
 
 // ---------- Running an event ----------
@@ -1144,7 +1240,7 @@ $('out').onclick = async () => {
   if (saving()) return void ($('error').textContent = 'Still saving. Wait until it finishes, then sign out.');
   try {
     leaving = true;
-    for (const key of Object.keys(localStorage)) if (/^(last|face|face2|seen|not):/.test(key)) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (/^(last|face|face2|seen|not|people):/.test(key)) localStorage.removeItem(key);
     $('main').replaceChildren();
     await Promise.race([Face.forgetPhotos().catch(console.error), new Promise(r => setTimeout(r, 2000))]);
     await A.signOut(auth);

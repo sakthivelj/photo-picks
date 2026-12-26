@@ -100,13 +100,16 @@ $('join').onclick = async () => {
   if ($('pass').value.length < 8) return note('Use a password with at least 8 characters.');
   try {
     const { user: made } = await A.createUserWithEmailAndPassword(auth, typedEmail(), $('pass').value);
-    await A.sendEmailVerification(made, { url: site });
+    await sendConfirmLink(made);
   } catch (e) {
     note(e.code === 'auth/email-already-in-use' ? 'This email already has an account. Sign in, or get a password link.'
       : e.code === 'auth/weak-password' ? 'Use a longer password.' : explain(e));
   }
 };
-const sendPasswordLink = email => A.sendPasswordResetEmail(auth, email, { url: site });
+// drive-script sends designed emails from the site owner's Gmail. If it cannot, Firebase sends its plain one, which often lands in spam.
+const mail = (request, plain) => script(request).catch(e => { console.error(e); return plain(); });
+const sendPasswordLink = email => mail({ action: 'reset', email }, () => A.sendPasswordResetEmail(auth, email, { url: site }));
+const sendConfirmLink = u => mail({ action: 'verify' }, () => A.sendEmailVerification(u, { url: site }));
 $('reset').onclick = async () => {
   note('');
   if (!$('user').value || !$('user').reportValidity()) return note('Type your email first.');
@@ -136,7 +139,7 @@ function askToConfirm(u) {
   booted();
   $('home').hidden = true;
   const again = button('Send the email again', async () => {
-    try { await A.sendEmailVerification(u, { url: site }); again.textContent = 'Sent'; again.disabled = true; } catch (e) { fail(e); }
+    try { await sendConfirmLink(u); again.textContent = 'Sent'; again.disabled = true; } catch (e) { fail(e); }
   });
   $('main').replaceChildren(el('div', 'empty', '', el('h2', '', 'Confirm your email'),
     el('p', '', `Open the link we sent to ${user}, then come back here. Check the spam folder too.`),
@@ -675,8 +678,8 @@ function askInvite() {
     note('Working…');
     try {
       await F.updateDoc(docOf(id, now), 'people', F.arrayUnion(email), ...(name ? [new F.FieldPath('labels', email), name] : []));
-      const sent = await invite(email).then(() => true, e => console.error(e));
-      note(sent ? `${name || email} is invited. We sent them an email to set a password.` : `${name || email} is invited, but the email was not sent. Send them the link yourself.`);
+      const sent = await invite(email, id, isGroup(now)).then(() => true, e => console.error(e));
+      note(sent ? `${name || email} is invited. We sent them an email with the link.` : `${name || email} is invited, but the email was not sent. Send them the link yourself.`);
       $('inviteForm').reset();
       $('inviteSend').hidden = false;
       $('inviteSend').onclick = async () => { await remind(event(), email); note(notice); };
@@ -935,7 +938,7 @@ function load(img, name, width) {
 async function script(request) {
   const url = emu ? 'http://localhost:9098' : driveScript;
   // Sent as plain text on purpose: Apps Script cannot answer the check browsers make before sending JSON.
-  const res = await fetch(url, { method: 'POST', body: JSON.stringify({ ...request, token: await auth.currentUser.getIdToken() }) });
+  const res = await fetch(url, { method: 'POST', body: JSON.stringify({ ...request, token: await auth.currentUser?.getIdToken() }) });
   const data = await res.json();
   if (data.error) throw new Error(data.error);
   return data;
@@ -1134,8 +1137,8 @@ async function removeEvent() {
   try { openEvent(''); await dropGroups(id); await F.deleteDoc(F.doc(db, 'events', id)); } catch (e) { fail(e); }
 }
 
-// Makes the login with a password nobody knows; the emailed link lets only the inbox owner set a real one.
-async function invite(email) {
+// Makes the login with a password nobody knows; a password link lets only the inbox owner set a real one.
+async function invite(email, id, group = false) {
   const temp = initializeApp(app.options, 'invite'); // a second app, so the photographer stays signed in
   try {
     const tempAuth = A.initializeAuth(temp, { persistence: A.inMemoryPersistence });
@@ -1144,7 +1147,7 @@ async function invite(email) {
   } catch (e) {
     if (e.code !== 'auth/email-already-in-use') throw e;
   } finally { await deleteApp(temp); }
-  await sendPasswordLink(email);
+  await mail({ action: 'invite', event: id, group, to: email }, () => A.sendPasswordResetEmail(auth, email, { url: `${site}?e=${id}` }));
 }
 // The photographer's own chat or mail app says it better than an automatic email.
 async function remind(e, email) {
@@ -1223,7 +1226,7 @@ $('event').onsubmit = async ev => {
       id = (await F.addDoc(F.collection(db, 'events'), { owner: uid, ownerEmail: user, title, folder, private: found.private, photos: byName(found.files), people, labels, due })).id;
     }
     const failed = [];
-    for (const p of people) if (p !== user && !e?.people.includes(p)) try { await invite(p); } catch (err) { console.error(err); failed.push(p); }
+    for (const p of people) if (p !== user && !e?.people.includes(p)) try { await invite(p, id); } catch (err) { console.error(err); failed.push(p); }
     $('editor').close();
     openEvent(id);
     if (failed.length) $('error').textContent = `The event is saved, but the email to ${failed.join(', ')} was not sent. Use Send reminder to message them yourself.`;

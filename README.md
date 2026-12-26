@@ -13,7 +13,7 @@ holds logins, photo names and selections. Photos stay in Google Drive.
 - Front-page pictures (`film/`, made with AI) and pointer names: top of `film.js`. Colours and photo strength: top of `style.css`.
 - `index.html`, `style.css`, `app.js`: the site. `film.js`: the pictures on the front page.
 - `face.js`, `face-worker.js`, `models/`: finds people in the photos, in the browser only: yourself, and anyone whose face you tap and name. Face data is never uploaded, and signing out deletes it.
-- `firestore.rules`: who can see and change what. `drive-script/`: reads restricted folders of the site owner's Drive.
+- `firestore.rules`: who can see and change what. `drive-script/`: reads restricted folders of the site owner's Drive, and sends the emails from the owner's Gmail (their wording and design are at the end of `Code.gs`).
 
 ## Photo folders
 
@@ -28,12 +28,13 @@ holds logins, photo names and selections. Photos stay in Google Drive.
 3. Create the Firestore database, then `firebase deploy --only firestore:rules --project PROJECT_ID`, using a private
    copy of `firestore.rules` with the site owner's real email (see `live/`, which is not on GitHub).
 4. Enable the Google Drive API in the project and allow it on the Firebase browser key.
-5. For Restricted folders: at https://script.google.com, signed in as the site owner, make a project from the two files
+5. For Restricted folders and good emails: at https://script.google.com, signed in as the site owner, make a project from the two files
    in `drive-script/`. Deploy > Web app, run as **Me**, access **Anyone**. Put its URL in `driveScript` in `config.js`.
+   Use the account that owns the Firebase project: it makes the password links. Set `SITE` in `Code.gs` to your address.
    After changing `Code.gs`, use Manage deployments > Edit > New version, so the URL stays the same.
 6. Publish this folder with GitHub Pages.
 
-Free limits to know: Firebase sends a limited number of emails a day, and an event can hold about 10,000 photos.
+Free limits to know: Gmail sends to 100 people a day (after that Firebase sends its plain emails, which often land in spam), and an event can hold about 10,000 photos.
 
 ## Check
 

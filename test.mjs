@@ -126,6 +126,25 @@ assert.ok((await photos(rival, 'photo-secret', 'stealevent12')).error, 'naming a
 assert.equal((await drive({ action: 'scan', folder: 'folder-owner', token: owner.token })).files.map(f => f.name).join(), 'a.jpg,Haldi / h.jpg');
 for (const token of [ann.token, studio.token, typed.token, 'x'.repeat(30)]) assert.ok((await drive({ action: 'scan', folder: 'folder-owner', token })).error);
 
+// Emails: only to people on the list, only by someone with access, and typed names cannot carry links or HTML.
+const sent = [], mailer = fakeDrive({}, null, sent), G2 = 'groups/mailgroup1234';
+const invite = (who, to, more) => mailer({ action: 'invite', event: 'studioevent1', to, token: who.token, ...more });
+assert.equal(await call(studio, 'PATCH', E, { title: str('<b>Asha</b> & Ravi https://evil.example') }, mask('title')), 200);
+assert.ok((await invite(studio, 'bob@test.example')).sent);
+assert.equal(sent[0].to + sent[0].replyTo, 'bob@test.example' + studio.email);
+assert.ok(sent[0].htmlBody.includes('?e=studioevent1') && sent[0].htmlBody.includes('Hello Bob,') && sent[0].htmlBody.includes('15 January 2027'));
+assert.ok(!/<b>|evil\.example/.test(sent[0].htmlBody + sent[0].subject.replace('<b>', '')));
+for (const [who, to] of [[studio, 'stranger@test.example'], [rival, 'bob@test.example'], [typed, 'bob@test.example'], [studio, 'a@b.co,c@d.co']]) assert.ok((await invite(who, to)).error);
+assert.equal(await call(ann, 'PATCH', G2, group(ann)), 200);
+assert.ok((await invite(ann, friend.email, { event: 'mailgroup1234', group: true })).sent);
+assert.match(sent[1].subject, /^ann@test\.example shared photos/);
+assert.ok((await mailer({ action: 'reset', email: ann.email })).sent && sent[2].htmlBody.includes('mode=resetPassword'));
+assert.ok((await mailer({ action: 'reset', email: 'nobody@test.example' })).sent && sent.length === 3, 'must not tell who has an account');
+assert.ok((await mailer({ action: 'verify', token: typed.token })).sent && sent[3].to === typed.email && sent[3].htmlBody.includes('mode=verifyEmail'));
+for (let i = 0; i < 4; i++) await mailer({ action: 'reset', email: ann.email });
+assert.ok((await mailer({ action: 'reset', email: ann.email })).error, 'one inbox cannot be flooded');
+if (process.env.MAIL_OUT) sent.slice(0, 4).forEach((m, i) => writeFileSync(`${process.env.MAIL_OUT}/mail${i}.html`, m.htmlBody));
+
 // Removing a guest, or the event, ends access.
 assert.equal(await call(studio, 'PATCH', E, { people: { arrayValue: { values: [str('bob@test.example')] } } }, mask('people')), 200);
 assert.equal(await call(ann, 'GET', E), 403);

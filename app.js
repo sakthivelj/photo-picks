@@ -49,6 +49,8 @@ function dueText(e) {
 const isLate = e => dueText(e).startsWith('The last');
 const nameOf = (e, email) => e.labels[email] || email;
 const chosen = (e, email, id) => { const p = pickOf(id, email).ids; return Object.keys(p).filter(n => Object.hasOwn(e.photos, n)).length; };
+// Every photo that at least one person selected.
+const pickedByAny = (id, e) => groups(Object.keys(e.photos).sort(), e.people.map(p => pickOf(id, p).ids)).flatMap(g => g.names);
 const day = t => t.toDate().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 const explain = e => e.code === 'permission-denied' ? 'This login does not have access, or the selection is already final.'
@@ -207,8 +209,8 @@ function draw() {
   tab ||= runs(e) || mine().done ? 'sel' : 'all';
   const bar = el('div', 'bar');
   if (canPick() && !pointing) bar.append(chooseButton());
-  for (const [key, text] of [['all', 'All photos'], ['sel', runs(e) ? 'Final list' : 'Selected photos'], ['me', 'Photos of me']])
-    bar.append(button(text, () => { tab = key; pointing = false; draw(); }, tab === key ? 'on' : ''));
+  for (const [key, text] of [['all', 'All photos'], ['sel', 'Selected photos'], ['me', 'Photos of me']])
+    bar.append(Object.assign(button(text, () => { tab = key; pointing = false; draw(); }, tab === key ? 'on' : ''), { id: 'tab-' + key }));
   $('main').replaceChildren(el('div', '', ''), bar, ...(tab === 'all' ? [...partButtons(), all()] : tab === 'me' ? [...partButtons(), ...photosOfMe()] : selected(e)));
   $('main').firstChild.id = 'panels';
   drawPanels();
@@ -233,7 +235,8 @@ function selected(e) {
   return by.filter(g => g.names.length).map(({ count, names }) => {
     const copy = button('Copy photo names', () => navigator.clipboard.writeText(names.join('\n')).then(() => { copy.textContent = 'Copied'; }, fail));
     const title = e.people.length === 1 ? 'Selected' : count === e.people.length ? 'Selected by everyone' : `Selected by ${count} of ${e.people.length}`;
-    return el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${names.length})`), copy), el('div', 'grid', '', ...names.map(card)));
+    const save = runs(e) && !e.private ? [button('Download', () => download(names), 'main')] : [];
+    return el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${names.length})`), ...save, copy), el('div', 'grid', '', ...names.map(card)));
   });
 }
 
@@ -241,7 +244,7 @@ function drawHome() {
   if (document.activeElement?.id === 'myName') return; // do not wipe a name being typed; leaving the box redraws
   const tile = (id, e) => {
     const done = e.people.filter(p => pickOf(id, p).done).length, my = pickOf(id, user);
-    const state = runs(e) ? (done === e.people.length ? 'All final selections received' : `${done} of ${e.people.length} sent their final selection`)
+    const state = runs(e) ? (done === e.people.length ? 'All final selections received' : `${pickedByAny(id, e).length} selected so far, ${done} of ${e.people.length} sent their final selection`)
       : my.done ? 'You sent your final selection' : `${chosen(e, user, id)} selected so far`;
     const b = button('', () => openEvent(id), 'event');
     b.append(...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', (runs(e) ? done === e.people.length : my.done) ? 'done' : '', state));
@@ -489,7 +492,9 @@ function drawPanels() {
   if (!e || !box) return;
   if (pointing) return box.replaceChildren(el('div', 'panel profile', '', el('div', '', '', el('h2', '', 'Which photo are you in?'), el('p', 'help', 'Tap a photo where your face is clear and looks at the camera. Then tap your face.')),
     button('Cancel', () => { pointing = false; tab = 'me'; draw(); })));
+  $('tab-sel').textContent = `Selected photos (${pickedByAny(eventId, e).length})`;
   const parts = [];
+  if (copying) parts.push(copying.panel);
   if (runs(e)) {
     const done = e.people.filter(p => pickOf(eventId, p).done).length;
     const head = el('div', 'head', '', el('h2', '', done === e.people.length ? 'Everyone has sent their final selection' : `${done} of ${e.people.length} final selections received`),
@@ -575,6 +580,72 @@ function lastPhoto() {
 function chooseButton() {
   const last = lastPhoto();
   return button(last ? 'Continue from ' + baseOf(last) : 'Start choosing', () => { shown = inPart(); show(lastPhoto() || shown[0]); }, 'main choose');
+}
+
+// ---------- Downloading ----------
+// Full-size originals go straight from Google Drive to this device.
+const originals = [id => `https://lh3.googleusercontent.com/d/${id}=d`, id => `https://www.googleapis.com/drive/v3/files/${id}?alt=media&key=${firebaseConfig.apiKey}`];
+let copying; // { panel, stop, over }
+const safe = text => text.replace(/[\\/:*?"<>|]/g, '-').replace(/[. ]+$/, '') || 'Photos';
+// A file name for every photo of the event. Windows sees A.jpg and a.JPG as one file, so those get a number.
+function fileNames(all) {
+  const used = new Set(), files = new Map();
+  for (const name of all) {
+    const [, base, type] = safe(name.replace(/ \/ /g, ' - ').replace(/^(.*)(\.\w+) \((\d+)\)$/, '$1 ($3)$2')).match(/^(.*?)(\.\w+)?$/);
+    let file = base + (type || '');
+    for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base} (${n})${type || ''}`;
+    used.add(file.toLowerCase());
+    files.set(name, file);
+  }
+  return files;
+}
+async function original(id) {
+  for (let tries = 0; ; tries++) {
+    try {
+      const res = await fetch(originals[tries % 2](encodeURIComponent(id)));
+      if (!res.ok || res.headers.get('content-type')?.startsWith('text/')) throw new Error('Drive answered ' + res.status);
+      return res;
+    } catch (e) { if (tries === 3) throw e; await new Promise(r => setTimeout(r, 1000 * 2 ** tries)); }
+  }
+}
+async function download(list) {
+  if (copying && !copying.over) return;
+  $('error').textContent = '';
+  const photos = { ...ids }, files = fileNames(names), todo = [...list], title = safe(event().title), missed = [];
+  let folder, done = 0;
+  // Chrome and Edge on a computer can save into a folder. Other browsers put each photo in Downloads.
+  if (window.showDirectoryPicker) {
+    try { folder = await (await showDirectoryPicker({ mode: 'readwrite', id: 'photos' })).getDirectoryHandle(title, { create: true }); }
+    catch (e) { return e.name === 'AbortError' ? undefined : void ($('error').textContent = 'That folder cannot be used. Choose another one.'); }
+  }
+  const text = el('p'), stop = button('Stop', () => { job.stop = true; stop.disabled = true; });
+  const job = copying = { panel: el('div', 'panel head', '', text, stop) };
+  const tell = () => { text.textContent = `Downloading: ${done} of ${list.length} photos. Keep this page open.`; };
+  tell();
+  drawPanels();
+  await Promise.all(Array.from({ length: folder ? 3 : 1 }, async () => {
+    for (let name; !job.stop && (name = todo.shift());) {
+      const file = files.get(name);
+      try {
+        // A photo saved earlier is kept, so a stopped download can continue.
+        const had = folder && await folder.getFileHandle(file).then(h => h.getFile(), () => null);
+        if (!had?.size) {
+          const res = await original(photos[name]);
+          if (folder) await res.body.pipeTo(await (await folder.getFileHandle(file, { create: true })).createWritable());
+          else {
+            const url = URL.createObjectURL(await res.blob());
+            Object.assign(el('a'), { href: url, download: file }).click();
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+          }
+        }
+        done++;
+      } catch (e) { console.error(e); missed.push(name); }
+      tell();
+    }
+  }));
+  job.over = true;
+  text.textContent = `${done} of ${list.length} photos downloaded` + (folder ? ` to the folder "${title}".` : '. Look in your Downloads.') + (missed.length ? ` ${missed.length} could not be downloaded. Press Download again to retry.` : '');
+  stop.replaceWith(button('Close', () => { copying = null; drawPanels(); }));
 }
 
 // ---------- Photos ----------

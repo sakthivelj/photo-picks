@@ -3,6 +3,7 @@
 Wedding photographers get the final photo selection from their clients. Anyone can sign up, create an event from a
 Google Drive folder, choose how many people will select (1 to 10) and invite them by email. Each person swipes
 through the photos and sends a final selection, which is locked until the photographer reopens it.
+The photographer sees selections live and can download the selected originals from folders shared by link.
 
 This repository holds code only, never photos. GitHub Pages serves the page. Firebase (free Spark plan, no card)
 holds logins, photo names and selections. Photos stay in Google Drive.

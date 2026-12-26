@@ -6,7 +6,7 @@ const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', '
 
 const params = new URLSearchParams(location.search);
 const emu = location.hostname === 'localhost' && params.has('emu'); // local testing only
-const app = initializeApp(emu ? { projectId: 'demo-wedding', apiKey: 'demo' } : firebaseConfig);
+const app = initializeApp(emu ? { projectId: 'demo-wedding', apiKey: 'demo', authDomain: 'demo-wedding.firebaseapp.com' } : firebaseConfig);
 const auth = A.getAuth(app);
 // Saved on the device first, so a selection survives a lost connection or a closed tab.
 const db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({
@@ -245,7 +245,7 @@ function selected(e) {
   return by.filter(g => g.names.length).map(({ count, names }) => {
     const copy = button('Copy photo names', () => navigator.clipboard.writeText(names.join('\n')).then(() => { copy.textContent = 'Copied'; }, fail));
     const title = e.people.length === 1 ? 'Selected' : count === e.people.length ? 'Selected by everyone' : `Selected by ${count} of ${e.people.length}`;
-    const save = runs(e) && !e.private ? [button('Download', () => download(names), 'main')] : [];
+    const save = runs(e) && !e.private ? [button('Download', () => download(names), 'main'), button('Copy to Google Drive', () => copyToDrive(names))] : [];
     return el('section', '', '', el('div', 'head', '', el('h2', '', `${title} (${names.length})`), ...save, copy), el('div', 'grid', '', ...names.map(card)));
   });
 }
@@ -604,44 +604,111 @@ async function original(id) {
     } catch (e) { if (tries === 3) throw e; await new Promise(r => setTimeout(r, 1000 * 2 ** tries)); }
   }
 }
+// Saves photos one after another or a few at once, and shows the progress above the photos.
+async function work(list, doing, each, lanes, result) {
+  const todo = [...list], text = el('p'), stop = button('Stop', () => { job.stop = true; stop.disabled = true; });
+  const job = copying = { panel: el('div', 'panel head', '', text, stop) };
+  let done = 0, missed = 0, problem = '';
+  const tell = () => { text.textContent = `${doing}: ${done} of ${list.length} photos. Keep this page open.`; };
+  tell();
+  drawPanels();
+  await Promise.all(Array.from({ length: lanes }, async () => {
+    for (let name; !job.stop && (name = todo.shift());) {
+      try { await each(name); done++; }
+      catch (e) { console.error(e); missed++; if (e.say) { problem = e.say; job.stop = true; } } // the rest would fail too
+      if (!job.stop) tell();
+    }
+  }));
+  job.over = true;
+  text.textContent = `${done} of ${list.length} photos ${result} ${problem || (missed ? `${missed} did not work. Press the button again to retry.` : '')}`;
+  if (job.link) text.append(Object.assign(el('a', '', 'Open the folder'), { href: job.link, target: '_blank', rel: 'noopener' }));
+  stop.replaceWith(button('Close', () => { copying = null; drawPanels(); }));
+}
 async function download(list) {
-  if (copying && !copying.over) return;
+  if (copying && !copying.over) return say('Wait until the photos before are finished.');
   $('error').textContent = '';
-  const photos = { ...ids }, files = fileNames(names), todo = [...list], title = safe(event().title), missed = [];
-  let folder, done = 0;
+  const photos = { ...ids }, files = fileNames(names), title = safe(event().title);
+  let folder;
   // Chrome and Edge on a computer can save into a folder. Other browsers put each photo in Downloads.
   if (window.showDirectoryPicker) {
     try { folder = await (await showDirectoryPicker({ mode: 'readwrite', id: 'photos' })).getDirectoryHandle(title, { create: true }); }
     catch (e) { return e.name === 'AbortError' ? undefined : void ($('error').textContent = 'That folder cannot be used. Choose another one.'); }
   }
-  const text = el('p'), stop = button('Stop', () => { job.stop = true; stop.disabled = true; });
-  const job = copying = { panel: el('div', 'panel head', '', text, stop) };
-  const tell = () => { text.textContent = `Downloading: ${done} of ${list.length} photos. Keep this page open.`; };
-  tell();
-  drawPanels();
-  await Promise.all(Array.from({ length: folder ? 3 : 1 }, async () => {
-    for (let name; !job.stop && (name = todo.shift());) {
-      const file = files.get(name);
-      try {
-        // A photo saved earlier is kept, so a stopped download can continue.
-        const had = folder && await folder.getFileHandle(file).then(h => h.getFile(), () => null);
-        if (!had?.size) {
-          const res = await original(photos[name]);
-          if (folder) await res.body.pipeTo(await (await folder.getFileHandle(file, { create: true })).createWritable());
-          else {
-            const url = URL.createObjectURL(await res.blob());
-            Object.assign(el('a'), { href: url, download: file }).click();
-            setTimeout(() => URL.revokeObjectURL(url), 60000);
-          }
-        }
-        done++;
-      } catch (e) { console.error(e); missed.push(name); }
-      tell();
+  await work(list, 'Downloading', async name => {
+    const file = files.get(name);
+    if (folder) {
+      // A photo saved earlier is kept, so a stopped download can continue.
+      if ((await folder.getFileHandle(file).then(h => h.getFile(), () => null))?.size) return;
+      const { body } = await original(photos[name]);
+      return body.pipeTo(await (await folder.getFileHandle(file, { create: true })).createWritable());
     }
-  }));
-  job.over = true;
-  text.textContent = `${done} of ${list.length} photos downloaded` + (folder ? ` to the folder "${title}".` : '. Look in your Downloads.') + (missed.length ? ` ${missed.length} could not be downloaded. Press Download again to retry.` : '');
-  stop.replaceWith(button('Close', () => { copying = null; drawPanels(); }));
+    const url = URL.createObjectURL(await (await original(photos[name])).blob());
+    Object.assign(el('a'), { href: url, download: file }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }, folder ? 3 : 1, folder ? `downloaded to the folder "${title}".` : 'downloaded. Look in your Downloads.');
+}
+
+// Copies into a folder in the photographer's own Google Drive. The drive.file permission lets this site see
+// only the files it made itself. A second app does the asking, so the photographer stays signed in here.
+let driveAuth;
+async function askDrive() {
+  if (!driveAuth) {
+    driveAuth = A.initializeAuth(initializeApp(app.options, 'drive'), { persistence: A.inMemoryPersistence, popupRedirectResolver: A.browserPopupRedirectResolver });
+    if (emu) A.connectAuthEmulator(driveAuth, 'http://localhost:9099', { disableWarnings: true });
+  }
+  const google = new A.GoogleAuthProvider();
+  google.addScope('https://www.googleapis.com/auth/drive.file');
+  google.setCustomParameters({ prompt: 'select_account', login_hint: user });
+  return A.GoogleAuthProvider.credentialFromResult(await A.signInWithPopup(driveAuth, google)).accessToken;
+}
+const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+async function drive(token, url, options = {}) {
+  for (let tries = 0; ; tries++) {
+    const res = await fetch(url, { ...options, headers: { Authorization: 'Bearer ' + token, ...(typeof options.body === 'string' && { 'Content-Type': 'application/json' }), ...options.headers } });
+    if (res.ok) return res;
+    const { error } = await res.json().catch(() => ({})), why = error?.errors?.[0]?.reason || '';
+    if (tries < 3 && (res.status === 429 || res.status >= 500 || /rateLimit/i.test(why))) { await new Promise(r => setTimeout(r, 1000 * 2 ** tries)); continue; }
+    throw Object.assign(new Error(`Drive answered ${res.status} ${why}`), {
+      say: res.status === 401 ? 'Google needs you to sign in again. Press Copy to Google Drive to continue.'
+        : why === 'storageQuotaExceeded' ? 'Your Google Drive is full.'
+        : why === 'insufficientPermissions' ? 'Google Drive was not allowed. Press Copy to Google Drive again and tick the Google Drive box.' : '' });
+  }
+}
+async function copyToDrive(list) {
+  if (copying && !copying.over) return say('Wait until the photos before are finished.');
+  $('error').textContent = '';
+  const photos = { ...ids }, files = fileNames(names), from = eventId, { title } = event();
+  try {
+    const token = await askDrive(), json = async (url, options) => (await drive(token, url, options)).json();
+    const find = async (q, fields) => {
+      const found = [];
+      for (let page = ''; page !== undefined;) {
+        const part = await json(`${DRIVE}?` + new URLSearchParams({ q: q + ' and trashed = false', fields: `nextPageToken,files(${fields})`, pageSize: 1000, pageToken: page }));
+        found.push(...part.files);
+        page = part.nextPageToken;
+      }
+      return found;
+    };
+    const [old] = await find(`appProperties has { key='event' and value='${from}' } and mimeType = 'application/vnd.google-apps.folder'`, 'id');
+    const folder = old?.id || (await json(DRIVE + '?fields=id', { method: 'POST', body: JSON.stringify({ name: title + ' (selected)', mimeType: 'application/vnd.google-apps.folder', appProperties: { event: from } }) })).id;
+    // Photos copied earlier are kept, so a stopped copy can continue.
+    const had = new Set((await find(`'${folder}' in parents`, 'appProperties')).map(f => f.appProperties?.photo));
+    let direct = true; // Google may refuse to copy a photo this site did not make; then the photo passes through this page
+    const running = work(list, 'Copying to Google Drive', async name => {
+      const id = photos[name], file = files.get(name), about = JSON.stringify({ name: file, parents: [folder], appProperties: { photo: id } });
+      if (had.has(id)) return;
+      if (direct) try { return await drive(token, `${DRIVE}/${encodeURIComponent(id)}/copy?fields=id`, { method: 'POST', body: about }); } catch (e) { if (e.say && !e.message.includes('insufficient')) throw e; direct = false; }
+      const blob = await (await original(id)).blob(), type = 'image/' + file.split('.').pop().toLowerCase().replace('jpg', 'jpeg');
+      const place = await drive(token, 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id', { method: 'POST', body: about, headers: { 'X-Upload-Content-Type': type } });
+      await drive(token, place.headers.get('Location'), { method: 'PUT', body: blob, headers: { 'Content-Type': type } });
+    }, 3, `copied to "${title} (selected)" in your Google Drive.`);
+    copying.link = 'https://drive.google.com/drive/folders/' + folder;
+    await running;
+  } catch (e) {
+    if (['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(e.code)) return;
+    console.error(e);
+    $('error').textContent = e.say || (e.code === 'auth/popup-blocked' ? 'Your browser blocked the Google window. Allow pop-ups for this site and try again.' : e.code ? explain(e) : 'Google Drive did not answer. Try again.');
+  }
 }
 
 // ---------- Photos ----------

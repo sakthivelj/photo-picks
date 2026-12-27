@@ -1,7 +1,7 @@
-import { firebaseConfig, driveScript } from './config.js?v=293aa40f';
-import { groups, byName, baseOf, daysLeft } from './groups.js?v=293aa40f';
-import { collectTaps, pauseWhenAway } from './quota.js?v=293aa40f';
-import * as Face from './face.js?v=293aa40f';
+import { firebaseConfig, driveScript } from './config.js?v=2e8a9282';
+import { groups, byName, baseOf, daysLeft } from './groups.js?v=2e8a9282';
+import { collectTaps, pauseWhenAway } from './quota.js?v=2e8a9282';
+import * as Face from './face.js?v=2e8a9282';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
 
@@ -345,8 +345,14 @@ function cover(id, e) {
     return img;
   }))];
 }
+// Who made an event. Groups say who shared them instead.
+function madeBy(e) {
+  if (isGroup(e)) return [];
+  const name = nameOf(e, e.ownerEmail);
+  return [el('span', 'by', '', Object.assign(el('span', 'avatar', [...name][0].toUpperCase()), { ariaHidden: 'true' }), el('span', '', `Created by ${name}`))];
+}
 // The top of an event or group: its name, how far it is, and what to do with it.
-const topOf = (e, line, actions, quiet = []) => el('div', 'top', '', el('div', '', '', el('h1', '', e.title), el('p', 'count2', line), ...(e.due ? [el('p', isLate(e) ? 'late' : 'help', dueText(e))] : [])),
+const topOf = (e, line, actions, quiet = []) => el('div', 'top', '', el('div', '', '', el('h1', '', e.title), ...madeBy(e), el('p', 'count2', line), ...(e.due ? [el('p', isLate(e) ? 'late' : 'help', dueText(e))] : [])),
   el('div', 'actions', '', ...actions), ...(quiet.length ? [el('div', 'quiet', '', ...quiet)] : []));
 
 function drawHome() {
@@ -354,7 +360,7 @@ function drawHome() {
   const tile = (id, e) => {
     const state = isGroup(e) ? runs(e) ? `Shared with ${e.people.length} ${e.people.length === 1 ? 'person' : 'people'}` : `Shared by ${nameOf(e, e.ownerEmail)}` : `${(runs(e) ? pickedByAny(id, e).length : chosen(e, user, id))} selected so far`;
     const b = button('', () => openEvent(id), 'event');
-    b.append(...cover(id, e), ...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', '', state));
+    b.append(...cover(id, e), ...(!runs(e) && !wasSeen(id) ? [el('span', 'new', 'New invitation')] : []), el('b', '', e.title), ...madeBy(e), el('span', '', `${Object.keys(e.photos).length} photos`), ...(e.due ? [el('span', isLate(e) ? 'late' : '', dueText(e))] : []), el('span', '', state));
     return isFinished(e) ? el('div', '', '', b, el('div', 'quiet', '', Object.assign(button('Finished? You can delete this event', () => removeEvent(id)), { ariaLabel: `Finished? You can delete this event: ${e.title}` }))) : b;
   };
   const tiles = map => el('div', 'events', '', ...[...map].sort((a, b) => a[1].title.localeCompare(b[1].title)).map(([id, e]) => tile(id, e)));
@@ -1317,7 +1323,8 @@ $('event').onsubmit = async ev => {
   wrong('');
   const typed = [...$('people').children].map(row => [...row.querySelectorAll('input')].map(i => i.value.trim()));
   const people = typed.map(([, email]) => email.toLowerCase()), title = $('eventName').value.trim(), due = $('due').value, downloads = $('downloads').checked;
-  const labels = Object.fromEntries(typed.flatMap(([name], i) => name ? [[people[i], name]] : []));
+  // With the photographer's own name, for "Created by". A name typed for them in the list comes first.
+  const labels = { ...(myName() && { [user]: myName() }), ...Object.fromEntries(typed.flatMap(([name], i) => name ? [[people[i], name]] : [])) };
   if (new Set(people).size < people.length) return wrong('Two people have the same email.');
   if (people.some(p => p.includes('/'))) return wrong('An email has a character that is not allowed.');
   // Someone who deleted their account meanwhile must not be invited again by saving.

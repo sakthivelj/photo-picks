@@ -18,7 +18,7 @@ const run = Date.now(), ann = await person(`ann${run}@test.example`), studio = a
 const photos = map(Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`p${i}.jpg`, str('photo-' + i)])));
 const make = (id, more) => send('PATCH', DB + 'events/' + studio.uid + id, { fields: { owner: str(studio.uid), ownerEmail: str(studio.email), title: str(id), folder: str('folder'), private: { booleanValue: false }, photos, labels: map({}), people: { arrayValue: { values: [str(ann.email)] } }, ...more } });
 const ago = days => { const d = new Date(Date.now() - days * 864e5); return str([d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-')); };
-await Promise.all([make('open'), make('second'), make('old', { due: ago(95) }), make('recent', { due: ago(80) })]);
+await Promise.all([make('open', { labels: map({ [studio.email]: str('Ravi Studio') }) }), make('second'), make('old', { due: ago(95) }), make('recent', { due: ago(80) })]);
 const picksOf = (id, email) => DB + `events/${studio.uid}${id}/picks/${email}`;
 const saved = async (id = 'open') => { const d = await send('GET', picksOf(id, ann.email)); return d && { at: d.updateTime, ids: Object.keys(d.fields.ids.mapValue.fields || {}).sort().join() }; };
 const until = async (what, test, ms = 10000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 50))) if (await test()) return; throw new Error(`Did not happen: ${what}. Saved: ${JSON.stringify(await saved())}`); };
@@ -60,6 +60,7 @@ const step = text => console.log('ok: ' + text);
 try {
   const E = '&e=' + studio.uid, { context, page } = await visitor(ann, site + E + 'open');
   await page.waitForSelector('.card .pick:visible');
+  assert.equal(await page.textContent('#main .by'), 'RCreated by Ravi Studio');
   for (let i = 0; i < 5; i++) await tap(page, i);
   assert.equal(await count(page), 5);
   assert.match(await status(page), /^5 of 8 selected · Saving/);
@@ -143,6 +144,21 @@ try {
   await until('it is gone, with its selections', async () => !await send('GET', DB + `events/${studio.uid}old`) && !await saved('old'));
   await until('the home page shows it', async () => await boss.locator('.event').count() === 3);
   step('only the photographer is offered to delete an event 90 days after its date, and is asked first');
+
+  const by = () => boss.locator('.event', { hasText: 'second' }).locator('.by').textContent();
+  assert.equal(await by(), `SCreated by ${studio.email}`); // made before names were kept
+  await boss.fill('#myName', 'Uma Studio');
+  await boss.press('#myName', 'Enter');
+  await until('the name is saved', async () => /Name saved/.test(await boss.textContent('body')));
+  await boss.locator('.event', { hasText: 'second' }).click();
+  await boss.click('text=Edit event');
+  await boss.click('#save');
+  await until('the event keeps the name', async () => (await send('GET', DB + `events/${studio.uid}second`)).fields.labels.mapValue.fields?.[studio.email]?.stringValue === 'Uma Studio');
+  await until('the event page shows it', async () => await boss.textContent('#main .by') === 'UCreated by Uma Studio');
+  if (process.env.SHOT) await boss.screenshot({ path: process.env.SHOT.replace('.png', '-event.png') });
+  await boss.click('#home');
+  await until('the home page shows it too', async () => await by() === 'UCreated by Uma Studio');
+  step('events show who created them, and saving one adds the name');
   assert.deepEqual(problems, []);
   console.log('All browser checks passed');
 } finally { await browser.close(); server.close(); }

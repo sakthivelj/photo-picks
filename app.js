@@ -1,7 +1,7 @@
-import { firebaseConfig, driveScript } from './config.js?v=2e8a9282';
-import { groups, byName, baseOf, daysLeft } from './groups.js?v=2e8a9282';
-import { collectTaps, pauseWhenAway } from './quota.js?v=2e8a9282';
-import * as Face from './face.js?v=2e8a9282';
+import { firebaseConfig, driveScript } from './config.js?v=1087d7b5';
+import { groups, byName, baseOf, daysLeft } from './groups.js?v=1087d7b5';
+import { collectTaps, pauseWhenAway } from './quota.js?v=1087d7b5';
+import * as Face from './face.js?v=1087d7b5';
 const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const [{ initializeApp, deleteApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(n => import(`${sdk}firebase-${n}.js`)));
 
@@ -345,10 +345,10 @@ function cover(id, e) {
     return img;
   }))];
 }
-// Who made an event. Groups say who shared them instead.
+// Who made an event, when their name is known: guests are not shown an email. Groups say who shared them instead.
 function madeBy(e) {
-  if (isGroup(e)) return [];
-  const name = nameOf(e, e.ownerEmail);
+  const name = e.labels[e.ownerEmail];
+  if (isGroup(e) || !name) return [];
   return [el('span', 'by', '', Object.assign(el('span', 'avatar', [...name][0].toUpperCase()), { ariaHidden: 'true' }), el('span', '', `Created by ${name}`))];
 }
 // The top of an event or group: its name, how far it is, and what to do with it.

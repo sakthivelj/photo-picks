@@ -145,8 +145,8 @@ try {
   await until('the home page shows it', async () => await boss.locator('.event').count() === 3);
   step('only the photographer is offered to delete an event 90 days after its date, and is asked first');
 
-  const by = () => boss.locator('.event', { hasText: 'second' }).locator('.by').textContent();
-  assert.equal(await by(), `SCreated by ${studio.email}`); // made before names were kept
+  const line = boss.locator('.event', { hasText: 'second' }).locator('.by'), by = () => line.textContent();
+  assert.equal(await line.count(), 0, 'no email is shown'); // made before names were kept
   await boss.fill('#myName', 'Uma Studio');
   await boss.press('#myName', 'Enter');
   await until('the name is saved', async () => /Name saved/.test(await boss.textContent('body')));
